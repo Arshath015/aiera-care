@@ -3,9 +3,12 @@ from typing import Literal, Optional
 import os
 import re
 import uuid
+import io
+import tempfile
 
-from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jose import JWTError, jwt
 import httpx
@@ -168,6 +171,45 @@ def ensure_schema():
 
 
 ensure_schema()
+
+
+kokoro_engine = None
+whisper_engine = None
+
+
+def get_kokoro():
+    global kokoro_engine
+    if kokoro_engine is None:
+        import numpy as np
+        from types import MethodType
+        from kokoro_onnx import Kokoro, MAX_PHONEME_LENGTH, SAMPLE_RATE
+        model_path = os.path.join(os.path.dirname(__file__), "kokoro-v1.0.onnx")
+        voices_path = os.path.join(os.path.dirname(__file__), "voices-v1.0.bin")
+        if not os.path.exists(model_path) or not os.path.exists(voices_path):
+            raise HTTPException(503, "The local Aiera Care voice model is not installed")
+        kokoro_engine = Kokoro(model_path, voices_path)
+
+        def compatible_create_audio(self, phonemes, voice, speed):
+            phonemes = phonemes[:MAX_PHONEME_LENGTH]
+            tokens = np.array(self.tokenizer.tokenize(phonemes), dtype=np.int64)
+            voice = voice[len(tokens)]
+            inputs = {
+                "input_ids": [[0, *tokens, 0]],
+                "style": np.array(voice, dtype=np.float32),
+                "speed": np.array([speed], dtype=np.float32),
+            }
+            return self.sess.run(None, inputs)[0], SAMPLE_RATE
+
+        kokoro_engine._create_audio = MethodType(compatible_create_audio, kokoro_engine)
+    return kokoro_engine
+
+
+def get_whisper():
+    global whisper_engine
+    if whisper_engine is None:
+        from faster_whisper import WhisperModel
+        whisper_engine = WhisperModel("small.en", device="cpu", compute_type="int8")
+    return whisper_engine
 
 
 class LoginRequest(BaseModel):
@@ -697,7 +739,10 @@ def agent_logs(s: Session = Depends(db), user=Depends(current_user)):
 @app.get("/api/voice/provider")
 def voice_provider(user=Depends(current_user)):
     return {
-        "provider": "Groq" if groq_keys.configured else "Grounded local demo",
+        "provider": "Kokoro 82M + faster-whisper",
+        "tts": "Kokoro-82M ONNX (Apache 2.0)",
+        "stt": "faster-whisper small.en",
+        "api_keys_required": False,
         "configured_keys": groq_keys.key_count,
         "model": groq_keys.model if groq_keys.configured else None,
         "external_processing": groq_keys.configured,
@@ -976,6 +1021,78 @@ def verify_patient(body: PatientVerifyRequest, s: Session = Depends(db)):
             for ticket in care_team_updates
         ],
     }
+
+
+class LocalTtsRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=1200)
+    voice: Literal["af_sarah", "af_bella", "af_nicole", "af_sky"] = "af_sarah"
+
+
+@app.post("/api/patient/voice/tts")
+def patient_voice_tts(
+    body: LocalTtsRequest,
+    patient_user=Depends(current_patient),
+):
+    try:
+        engine = get_kokoro()
+        samples, sample_rate = engine.create(
+            body.text.strip(),
+            voice=body.voice,
+            speed=0.95,
+            lang="en-us",
+        )
+        output = io.BytesIO()
+        import soundfile as sf
+        sf.write(output, samples, sample_rate, format="WAV")
+        return Response(
+            content=output.getvalue(),
+            media_type="audio/wav",
+            headers={"Cache-Control": "no-store"},
+        )
+    except HTTPException:
+        raise
+    except Exception as reason:
+        raise HTTPException(502, f"Local Aiera voice synthesis failed: {reason}")
+
+
+@app.post("/api/patient/voice/transcribe")
+async def patient_voice_transcribe(
+    audio: UploadFile = File(...),
+    patient_user=Depends(current_patient),
+):
+    suffix = os.path.splitext(audio.filename or "voice")[1].lower()
+    if suffix not in ("", ".wav", ".webm", ".ogg", ".mp4", ".m4a"):
+        raise HTTPException(400, "Unsupported audio format")
+    content = await audio.read()
+    if not content:
+        raise HTTPException(400, "No audio was captured")
+    if len(content) > 12 * 1024 * 1024:
+        raise HTTPException(413, "Captured audio is too large")
+    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix or ".wav") as temp:
+        temp.write(content)
+        temp_path = temp.name
+    try:
+        engine = get_whisper()
+        segments, info = engine.transcribe(
+            temp_path,
+            language="en",
+            beam_size=3,
+            vad_filter=True,
+            condition_on_previous_text=False,
+        )
+        text = "".join(segment.text for segment in segments).strip()
+        if not text:
+            raise HTTPException(422, "No speech could be recognized")
+        return {"text": text, "language": info.language}
+    except HTTPException:
+        raise
+    except Exception as reason:
+        raise HTTPException(502, f"Local speech recognition failed: {reason}")
+    finally:
+        try:
+            os.unlink(temp_path)
+        except OSError:
+            pass
 
 
 @app.post("/api/patient/voice/session")

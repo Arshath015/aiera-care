@@ -31,6 +31,9 @@ export default function PatientPortal() {
   const [sending, setSending] = useState(false)
   const [lastTicket, setLastTicket] = useState<PatientTicket | null>(null)
   const recognitionRef = useRef<any>(null)
+  const mediaRecorderRef = useRef<any>(null)
+  const mediaStreamRef = useRef<MediaStream | null>(null)
+  const audioRef = useRef<HTMLAudioElement | null>(null)
 
   useEffect(() => {
     if (phase !== 'live') return
@@ -41,12 +44,27 @@ export default function PatientPortal() {
   const clock = `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`
   const timestamp = () => new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 
-  const speak = (value: string) => {
-    if (!speakerEnabled || !('speechSynthesis' in window)) return
-    window.speechSynthesis.cancel()
-    const utterance = new SpeechSynthesisUtterance(value)
-    utterance.lang = 'en-IN'
-    window.speechSynthesis.speak(utterance)
+  const speak = async (value: string) => {
+    if (!speakerEnabled || !patientToken) return
+    try {
+      const response = await fetch(`${API}/patient/voice/tts`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${patientToken}`,
+        },
+        body: JSON.stringify({ text: value, voice: 'af_sarah' }),
+      })
+      if (!response.ok) throw new Error('Local voice synthesis is unavailable.')
+      const blob = await response.blob()
+      const url = URL.createObjectURL(blob)
+      if (!audioRef.current) audioRef.current = new Audio()
+      audioRef.current.src = url
+      audioRef.current.onended = () => URL.revokeObjectURL(url)
+      await audioRef.current.play()
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Aiera Care voice could not be played.')
+    }
   }
 
   const startCall = (event: FormEvent) => {
@@ -166,41 +184,69 @@ export default function PatientPortal() {
       return
     }
     recognitionRef.current?.stop()
+    if (mediaRecorderRef.current?.state === 'recording') mediaRecorderRef.current.stop()
+    mediaStreamRef.current?.getTracks().forEach(track => track.stop())
     setListening(false)
     setMuted(true)
   }
 
   const listen = () => {
     if (muted) return
-    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
-    if (!SpeechRecognition) {
-      setError('Voice input is not supported in this browser. You can type to AIERA during the call.')
-      return
-    }
     if (listening) {
-      recognitionRef.current?.stop()
+      mediaRecorderRef.current?.stop()
       setListening(false)
       return
     }
-    const recognition = new SpeechRecognition()
-    recognition.lang = 'en-IN'
-    recognition.continuous = false
-    recognition.onresult = (event: any) => { void send(event.results[0][0].transcript) }
-    recognition.onerror = () => { setListening(false); setError('Microphone input was unavailable. Check browser microphone permission or type your question.') }
-    recognition.onend = () => setListening(false)
-    recognitionRef.current = recognition
-    try {
-      recognition.start()
-      setListening(true)
-    } catch {
-      setListening(false)
-      setError('Microphone input could not start. Check browser permission or type your question.')
+    const startLocalRecording = async () => {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } })
+        mediaStreamRef.current = stream
+        const preferred = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/webm', 'audio/mp4']
+        const mimeType = preferred.find(type => MediaRecorder.isTypeSupported(type))
+        const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined)
+        const chunks: Blob[] = []
+        recorder.ondataavailable = event => { if (event.data.size) chunks.push(event.data) }
+        recorder.onstop = async () => {
+          stream.getTracks().forEach(track => track.stop())
+          mediaStreamRef.current = null
+          setListening(false)
+          if (!chunks.length) return
+          const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' })
+          const form = new FormData()
+          form.append('audio', blob, recorder.mimeType?.includes('mp4') ? 'voice.mp4' : recorder.mimeType?.includes('ogg') ? 'voice.ogg' : 'voice.webm')
+          setSending(true)
+          setError('')
+          try {
+            const response = await fetch(`${API}/patient/voice/transcribe`, {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${patientToken}` },
+              body: form,
+            })
+            const result = await response.json()
+            if (!response.ok) throw new Error(result.detail || 'Speech could not be recognized.')
+            await send(result.text)
+          } catch (reason) {
+            setError(reason instanceof Error ? reason.message : 'Speech could not be recognized.')
+          } finally {
+            setSending(false)
+          }
+        }
+        mediaRecorderRef.current = recorder
+        recorder.start()
+        setListening(true)
+      } catch (reason) {
+        setListening(false)
+        setError(reason instanceof Error ? reason.message : 'Microphone access was unavailable.')
+      }
     }
+    void startLocalRecording()
   }
 
   const endCall = () => {
     recognitionRef.current?.stop()
-    window.speechSynthesis?.cancel()
+    if (mediaRecorderRef.current?.state === 'recording') mediaRecorderRef.current.stop()
+    mediaStreamRef.current?.getTracks().forEach(track => track.stop())
+    audioRef.current?.pause()
     setListening(false)
     setPhase('ended')
     if (conversationId && patientToken) {
@@ -259,7 +305,7 @@ export default function PatientPortal() {
         <div className="ios-controls">
           <button className={muted ? 'ios-control selected' : 'ios-control'} onClick={toggleMicrophone}><span>{muted ? <MicOff /> : <Mic />}</span>{muted ? 'Unmute' : 'Mute'}</button>
           <button className={keypadOpen ? 'ios-control selected' : 'ios-control'} onClick={() => setKeypadOpen(value => !value)}><span className="keypad-icon">⌗</span>Keypad</button>
-          <button className={speakerEnabled ? 'ios-control selected' : 'ios-control'} onClick={() => setSpeakerEnabled(value => !value)}><span>{speakerEnabled ? <Volume2 /> : <VolumeX />}</span>Speaker</button>
+          <button className={speakerEnabled ? 'ios-control selected' : 'ios-control'} onClick={() => { setSpeakerEnabled(value => { if (value) audioRef.current?.pause(); return !value }) }}><span>{speakerEnabled ? <Volume2 /> : <VolumeX />}</span>Speaker</button>
           <button className="ios-control unavailable" disabled title="Unavailable in simulated calls"><span><UserPlus /></span>Add call</button>
           <button className="ios-control unavailable" disabled title="Unavailable in simulated calls"><span><Video /></span>FaceTime</button>
           <button className="ios-control unavailable" disabled title="Unavailable in simulated calls"><span><Phone /></span>Contacts</button>

@@ -79,6 +79,18 @@ When Groq is enabled, the model receives a normalized record category and matchi
 
 In the hospital portal's Medical records section, select a patient from the name, Patient ID and OP ID dropdown. Doctors and administrators can edit records; saving updates the source, author and audit log. Patient detail and conversation pages include a visible back link. Escalation chats open the patient's records in a side panel, so the conversation stays available.
 
+## Local natural voice model
+
+The patient call uses **Kokoro-82M ONNX** for Aiera Care text-to-speech and **faster-whisper `small.en`** for English speech-to-text. Both run locally through FastAPI and require no voice API key.
+
+Backend model files:
+
+- `backend/kokoro-v1.0.onnx`
+- `backend/voices-v1.0.bin`
+- Whisper is downloaded into the faster-whisper cache when first used.
+
+The Kokoro model files are intentionally excluded from Git. Download them from the [Kokoro ONNX model releases](https://github.com/thewh1teagle/kokoro-onnx/releases) and install the Python packages with `pip install -r backend/requirements.txt`.
+
 Patient calls are created only after the ID-and-name check. Name matching uses the browser's English speech transcript (with a typed fallback) and is not production-grade identity or voice-biometric verification. Patient tokens are scoped to that patient; staff APIs reject patient tokens. The patient portal cannot open hospital routes or retrieve another patient's records.
 
 ## Environment variables
