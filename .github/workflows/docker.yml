@@ -1,0 +1,50 @@
+name: Docker smoke test
+
+# Proves the one-command start works on a clean Linux machine: docker compose up --build, then the main screen,
+# the API, the demo doctor login and the voice models are checked.
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Start the app with one command
+        run: docker compose up -d --build
+
+      - name: Wait for the app
+        run: |
+          for i in $(seq 1 90); do
+            if curl -fs http://localhost:3000/api/health > /dev/null; then echo "ready after $((i*5))s"; exit 0; fi
+            sleep 5
+          done
+          echo "The app did not become ready"; exit 1
+
+      - name: Main screen shows the app
+        run: |
+          curl -fs http://localhost:3000/ | grep -F "<title>Aiera Care</title>"
+          curl -fs http://localhost:3000/hospital | grep -F "<title>Aiera Care</title>"
+
+      - name: API is healthy and works without keys
+        run: |
+          curl -fs http://localhost:3000/api/health | tee health.json
+          grep -F '"status":"ok"' health.json
+          grep -F '"ai_key_configured":false' health.json
+          curl -fs -X POST http://localhost:3000/api/auth/login -H 'Content-Type: application/json' \
+            -d '{"username":"doctor","password":"demo"}' | grep -F '"token"'
+
+      - name: Voice models were installed in the image
+        run: curl -fs http://localhost:3000/api/health | grep -F '"voice_models_installed":true'
+
+      - name: Show logs if something failed
+        if: failure()
+        run: docker compose logs --no-color
+
+      - name: Stop
+        if: always()
+        run: docker compose down -v

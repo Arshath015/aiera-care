@@ -8,6 +8,7 @@
 ![Docker](https://img.shields.io/badge/Docker-2496ED?style=for-the-badge&logo=docker&logoColor=white)
 ![Groq](https://img.shields.io/badge/LLM-Groq-F55036)
 ![Status](https://img.shields.io/badge/Status-Hackathon%20Prototype-red)
+[![Docker smoke test](https://github.com/Arshath015/aiera-care/actions/workflows/docker.yml/badge.svg)](https://github.com/Arshath015/aiera-care/actions/workflows/docker.yml)
 
 ## Overview
 
@@ -33,7 +34,7 @@ The callback is **simulated** (a second browser tab acts as the patient's phone)
 
 ## Quick Start (Docker)
 
-You need Docker with Compose. No account, API key or `.env` file is required to start.
+**One command, no keys, no setup files.**
 
 ```bash
 git clone https://github.com/Arshath015/aiera-care.git
@@ -41,9 +42,26 @@ cd aiera-care
 docker compose up --build
 ```
 
-Open **http://localhost:3000**. The first build downloads the local voice models (about 500 MB), so it takes a few minutes.
+Then open **http://localhost:3000**. That is the whole app (web screens and API behind one port).
 
-Sign in with the demo doctor account: username `doctor`, password `demo`.
+- **Needs:** Docker with Compose v2, about 4 GB of free memory for Docker, and internet for the first build.
+- **First build:** 5 to 15 minutes. It downloads the local voice models (about 500 MB) once. Later starts take seconds.
+- **No keys:** the app starts and shows its main screen without any API key or `.env` file. Without an AI key the agent uses its built-in record-grounded answers, and `GET /api/health` says "AI key not set".
+- **Sign in:** username `doctor`, password `demo`.
+- **Automatic check:** the badge above is a GitHub Actions run that performs exactly this command on a clean Linux machine and checks the screen, the API, the login and the voice models.
+
+<details>
+<summary>Troubleshooting</summary>
+
+| Problem | Fix |
+| --- | --- |
+| Port 3000 is already in use | Stop the other program, or change `"3000:3000"` to `"3001:3000"` in `docker-compose.yml` and open http://localhost:3001 |
+| Page loads but says it cannot reach the backend | The API is still starting. Wait about 30 seconds and refresh, or run `docker compose logs backend` |
+| Voice says the model is not installed | The model download failed during the build (no internet). Rebuild with internet: `docker compose build --no-cache backend` |
+| Container is killed or restarts | Give Docker more memory (Docker Desktop, Settings, Resources, 4 GB or more) |
+| Start again from an empty database | `docker compose down -v` then `docker compose up --build` |
+
+</details>
 
 The app starts empty on purpose: the doctor is the only account. To try the whole flow, follow [docs/DEMO_SCRIPT.md](docs/DEMO_SCRIPT.md). In short:
 
@@ -127,6 +145,7 @@ Patient voice (hold Space)            Doctor reply (typed)
 aiera-care/
 ├── docker-compose.yml          one-command start (port 3000)
 ├── .env.example                optional settings, placeholders only
+├── .github/workflows/          Docker smoke test run on every push
 ├── backend/
 │   ├── main.py                 API, data models, voice endpoints
 │   ├── patient_voice_graph.py  intent, safety and answer graph

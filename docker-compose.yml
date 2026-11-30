@@ -20,9 +20,9 @@ services:
     build: ./frontend
     ports:
       - "3000:3000"
+    # The app is served as soon as this container is up; the API starts alongside it.
     depends_on:
-      backend:
-        condition: service_healthy
+      - backend
     restart: unless-stopped
 
 volumes:

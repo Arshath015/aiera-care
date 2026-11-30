@@ -1,5 +1,5 @@
 # Aiera Care web app: build with Node, serve with nginx on port 3000
-FROM node:22-alpine AS build
+FROM node:22-bookworm-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
