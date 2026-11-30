@@ -6,6 +6,12 @@ import './PatientChatPortal.css'
 
 type ChatPatient = { id: string; name: string; op_id: string }
 
+const isPhoneTicket = (ticket: any) => ticket?.source === 'PHONE CALL'
+const hasUnreadResponse = (ticket: any) => Boolean(ticket?.doctor_response?.trim()) && ticket?.response_state !== 'delivered'
+const ticketTitle = (ticket: any) => isPhoneTicket(ticket)
+  ? `Phone question: ${String(ticket.question || '').slice(0, 70)}${String(ticket.question || '').length > 70 ? '…' : ''}`
+  : String(ticket?.reason || '').replace('Patient chat query: ', '')
+
 export default function PatientChatPortal() {
   const [identifier, setIdentifier] = useState('')
   const [spokenName, setSpokenName] = useState('')
@@ -30,7 +36,7 @@ export default function PatientChatPortal() {
       const response = await fetch(`${API}/patient/verify`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ patient_identifier: identifier, spoken_name: spokenName, consent }),
+        body: JSON.stringify({ patient_identifier: identifier, spoken_name: spokenName, consent, channel: 'chat' }),
       })
       const result = await response.json()
       if (!response.ok) throw new Error(result.detail || 'Patient identity could not be verified.')
@@ -55,7 +61,19 @@ export default function PatientChatPortal() {
   useEffect(() => {
     if (!selected?.id || !token) return
     api(`/patient/tickets/${encodeURIComponent(selected.id)}`, token)
-      .then(result => { setSelected(result.ticket); setMessages(result.messages) })
+      .then(async result => {
+        setMessages(result.messages)
+        if (hasUnreadResponse(result.ticket)) {
+          // The patient is reading the doctor's response now: record it as received.
+          try {
+            const acknowledged = await api(`/patient/tickets/${encodeURIComponent(selected.id)}/acknowledge`, token, { method: 'POST' })
+            setSelected(acknowledged.ticket)
+            await loadTickets()
+            return
+          } catch { /* the response is still shown; delivery will be recorded on the next view */ }
+        }
+        setSelected(result.ticket)
+      })
       .catch(reason => setError(reason instanceof Error ? reason.message : 'This chat could not be loaded.'))
   }, [selected?.id, token])
 
@@ -114,9 +132,9 @@ export default function PatientChatPortal() {
         <div className="chat-avatar"><MessageSquare /></div>
         <p>PATIENT CHAT</p>
         <h1>Contact your care team</h1>
-        <label>Patient ID or OP ID<input value={identifier} onChange={event => setIdentifier(event.target.value)} placeholder="PAT-1007 or OP-261121" required /></label>
+        <label>Patient ID or OP ID<input value={identifier} onChange={event => setIdentifier(event.target.value)} placeholder="Enter your registered Patient ID or OP ID" required /></label>
         <label>Registered name<input value={spokenName} onChange={event => setSpokenName(event.target.value)} placeholder="Speak or type your full name" required /></label>
-        <label className="patient-chat-consent"><input type="checkbox" checked={consent} onChange={event => setConsent(event.target.checked)} />I consent to this simulated patient chat using my demo medical record.</label>
+        <label className="patient-chat-consent"><input type="checkbox" checked={consent} onChange={event => setConsent(event.target.checked)} />I consent to this simulated patient chat using my patient record.</label>
         {error && <p className="patient-chat-error" role="alert">{error}</p>}
         <button type="submit" disabled={!identifier.trim() || !spokenName.trim() || !consent}>Verify and continue</button>
       </form>
@@ -138,20 +156,20 @@ export default function PatientChatPortal() {
           <div className="patient-chat-list">
             <h3>Your requests</h3>
             {tickets.map(ticket => <button key={ticket.id} className={selected?.id === ticket.id ? 'chat-ticket active' : 'chat-ticket'} onClick={() => openTicket(ticket)}>
-              <b>{ticket.reason.replace('Patient chat query: ', '')}</b>
-              <span>{ticket.status}</span>
+              <b>{ticketTitle(ticket)}</b>
+              <span>{hasUnreadResponse(ticket) ? 'New doctor response' : ticket.status}</span>
               <small>{ticket.id} · {ticket.created}</small>
             </button>)}
-            {tickets.length === 0 && <p>No chat requests yet.</p>}
+            {tickets.length === 0 && <p>No requests yet.</p>}
           </div>
         </aside>
         <section className="patient-chat-thread">
           {selected ? <>
-            <header><div><h2>{selected.reason.replace('Patient chat query: ', '')}</h2><p>{selected.id} · {selected.status}</p></div><span className={`chat-status ${selected.priority.toLowerCase()}`}>{selected.priority}</span></header>
+            <header><div><h2>{ticketTitle(selected)}</h2><p>{selected.id} · {selected.status}{isPhoneTicket(selected) ? ' · from your phone call' : ''}</p></div><span className={`chat-status ${selected.priority.toLowerCase()}`}>{selected.priority}</span></header>
             <div className="patient-chat-messages" aria-live="polite">
               {messages.map((item: any) => <div key={item.id} className={item.speaker === 'Patient' ? 'chat-message patient' : 'chat-message doctor'}><b>{item.speaker}</b><p>{item.text}</p><small>{item.timestamp}</small></div>)}
             </div>
-            {selected.status !== 'Closed' ? <form className="patient-chat-reply" onSubmit={sendReply}>
+            {isPhoneTicket(selected) ? <p className="chat-closed">This question came from your phone call. For anything else, send a new question or call Aiera Care again.</p> : selected.status !== 'Closed' ? <form className="patient-chat-reply" onSubmit={sendReply}>
               <input value={reply} onChange={event => setReply(event.target.value)} placeholder="Write a follow-up..." maxLength={2000} />
               <button type="submit" disabled={!reply.trim()} aria-label="Send reply"><Send /></button>
             </form> : <p className="chat-closed">This request is closed. Submit a new question if you need further help.</p>}

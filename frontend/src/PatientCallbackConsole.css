@@ -1,0 +1,65 @@
+/* Patient Callback Console: a simulated phone that rings when a doctor saves a response. */
+.cbc-phone { background: #110d0f; }
+.cbc-standby { display: flex; flex: 1; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 22px 22px 30px; text-align: center; overflow-y: auto; }
+.cbc-standby h1 { margin: 6px 0 0; font-size: 22px; font-weight: 650; letter-spacing: -.3px; }
+.cbc-avatar { display: grid; flex: 0 0 auto; place-items: center; border-radius: 50%; color: #f5f2f3; }
+.cbc-avatar svg { width: 34px; height: 34px; }
+.cbc-avatar-idle { width: 84px; height: 84px; border: 1px solid #5b252b; background: #211317; color: #e4b7bb; }
+.cbc-live { display: inline-flex; align-items: center; gap: 8px; margin: 0; color: #c9c1c3; font-size: 13px; }
+.cbc-dot { width: 8px; height: 8px; border-radius: 50%; background: #83bd9c; animation: cbc-pulse 1.8s ease-in-out infinite; }
+.cbc-offline .cbc-dot { background: #c7a968; animation: none; }
+@keyframes cbc-pulse { 50% { box-shadow: 0 0 0 7px #83bd9c22; } }
+.cbc-number { display: flex; width: min(340px, 100%); flex-direction: column; gap: 6px; margin-top: 8px; color: #c7bfc1; font-size: 11px; text-align: left; }
+.cbc-number em { color: #81777a; font-style: normal; }
+.cbc-number select { width: 100%; height: 40px; border: 1px solid #382027; border-radius: 9px; padding: 0 10px; background: #151012; color: #f5f2f3; font-size: 13px; color-scheme: dark; }
+.cbc-number select:focus-visible { outline: 2px solid #e4b7bb; outline-offset: 2px; }
+.cbc-notice { display: flex; align-items: center; gap: 8px; max-width: 340px; margin: 4px 0 0; border: 1px solid #382027; border-radius: 10px; padding: 9px 12px; background: #151012; color: #e7e1e3; font-size: 12.5px; line-height: 1.4; text-align: left; }
+.cbc-notice svg { width: 16px; height: 16px; flex: 0 0 16px; color: #c99499; }
+.cbc-explain { max-width: 330px; margin: 8px 0 0; color: #a9a1a4; font-size: 12.5px; line-height: 1.55; }
+.cbc-demo { max-width: 330px; margin: 0; color: #81777a; font-size: 11px; line-height: 1.5; }
+
+/* Incoming call */
+.cbc-incoming { display: flex; flex: 1; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 28px 22px max(34px, env(safe-area-inset-bottom)); background: radial-gradient(circle at 50% 28%, #3a1a21 0%, #110d0f 62%); text-align: center; }
+.cbc-eyebrow { margin: 0 0 10px; color: #c99499; font-size: 10px; font-weight: 800; letter-spacing: 1.4px; }
+.cbc-avatar-ring { position: relative; width: 112px; height: 112px; border: 1px solid #7a2c35; background: #2a161b; font-size: 46px; font-weight: 650; }
+.cbc-avatar-ring::before, .cbc-avatar-ring::after { content: ''; position: absolute; inset: -8px; border: 2px solid #c80815; border-radius: 50%; opacity: 0; animation: cbc-ring 2s ease-out infinite; }
+.cbc-avatar-ring::after { animation-delay: 1s; }
+@keyframes cbc-ring { 0% { opacity: .7; transform: scale(.9); } 100% { opacity: 0; transform: scale(1.45); } }
+.cbc-incoming h1 { margin: 12px 0 0; font-size: 28px; font-weight: 650; letter-spacing: -.4px; }
+.cbc-calling { margin: 0; color: #e7e1e3; font-size: 16px; }
+.cbc-calling b { font-weight: 650; }
+.cbc-sub { margin: 0; color: #a9a1a4; font-size: 12px; }
+.cbc-countdown { margin: 10px 0 0; color: #f1c96b; font-size: 13px; font-variant-numeric: tabular-nums; }
+.cbc-sound-hint { margin: 0; color: #81777a; font-size: 11px; }
+.cbc-actions { display: flex; width: min(320px, 100%); justify-content: space-between; margin-top: 38px; }
+.cbc-actions button { display: flex; flex-direction: column; align-items: center; gap: 8px; border: 0; background: transparent; color: #e7e1e3; font-size: 12px; cursor: pointer; }
+.cbc-actions button svg { width: 30px; height: 30px; }
+.cbc-actions button:disabled { opacity: .6; cursor: progress; }
+.cbc-actions button::before { content: none; }
+.cbc-decline svg, .cbc-accept svg { box-sizing: content-box; width: 28px; height: 28px; padding: 22px; border-radius: 50%; color: #fff; }
+.cbc-decline svg { background: #c80815; }
+.cbc-accept svg { background: #2f9e57; }
+.cbc-decline:hover:not(:disabled) svg { background: #a10711; }
+.cbc-accept:hover:not(:disabled) svg { background: #24804a; }
+.cbc-accept svg { animation: cbc-wiggle 1.2s ease-in-out infinite; }
+@keyframes cbc-wiggle { 0%, 100% { transform: rotate(0); } 20% { transform: rotate(-12deg); } 40% { transform: rotate(10deg); } 60% { transform: rotate(-6deg); } }
+.cbc-actions button:focus-visible { outline: 2px solid #e4b7bb; outline-offset: 6px; border-radius: 12px; }
+
+@media (max-height: 640px) {
+  .cbc-avatar-ring { width: 88px; height: 88px; font-size: 36px; }
+  .cbc-actions { margin-top: 22px; }
+  .cbc-decline svg, .cbc-accept svg { padding: 18px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cbc-avatar-ring::before, .cbc-avatar-ring::after, .cbc-accept svg, .cbc-dot { animation: none; }
+}
+
+.cbc-status { width: 100%; max-width: 340px; margin: 6px 0 0; border: 1px solid #3a2a2e; border-radius: 12px; padding: 12px 14px; background: #151012; color: #e7e1e3; text-align: left; }
+.cbc-status-head { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 13px; color: #d9cfd2; }
+.cbc-status-head svg { width: 16px; height: 16px; flex: 0 0 16px; color: #e0a84a; }
+.cbc-status-head b { color: #fff; }
+.cbc-status-clock { margin: 8px 0 2px; font-size: 34px; font-weight: 800; letter-spacing: .02em; font-variant-numeric: tabular-nums; color: #f1c77a; text-align: center; }
+.cbc-status-sub { margin: 6px 0 0; font-size: 12px; line-height: 1.45; color: #b9aeb2; }
+.cbc-status-sms { margin: 10px 0 0; border: 1px dashed #5a3a40; border-radius: 8px; padding: 7px 10px; font-size: 12px; font-weight: 700; color: #f2b8bd; background: #1b1215; }
+.cbc-status-missed .cbc-status-head svg { color: #e06a74; }
