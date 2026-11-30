@@ -10,6 +10,73 @@
 ![Status](https://img.shields.io/badge/Status-Hackathon%20Prototype-red)
 [![Docker smoke test](https://github.com/Arshath015/aiera-care/actions/workflows/docker.yml/badge.svg)](https://github.com/Arshath015/aiera-care/actions/workflows/docker.yml)
 
+## Run It (start here)
+
+**You need:** [Docker Desktop](https://www.docker.com/products/docker-desktop/) (running, with about 4 GB of memory), Git, Chrome or Edge, a microphone, and internet for the first build. No API key is needed.
+
+### Step 1: start the app
+
+```bash
+git clone https://github.com/Arshath015/aiera-care.git
+cd aiera-care
+docker compose up --build
+```
+
+The first build takes 5 to 15 minutes. It is ready when the log shows `Local voice models are ready`. Keep this terminal open.
+
+### Step 2: open the app
+
+Type **http://localhost:3000** in the browser. The terminal does not print this link.
+
+### Step 3: sign in as the doctor
+
+Open the Hospital portal. Username `doctor`, password `demo`.
+
+### Step 4: create the demo patient
+
+The app starts with no patients. Go to **Patients**, click **Add patient**, enter these mock details exactly, then click **Register patient**.
+
+| Field | Value |
+| --- | --- |
+| Patient ID | `1001` |
+| OP ID | `281120261001` |
+| Full name | `Arun Kumar` |
+| Contact number | `+91 90000 00011` |
+
+Other fields can stay as they are. The call screen can only verify the patient with this Patient ID and number.
+
+### Step 5: add a consultation
+
+Open the patient, click **New consultation**, dictate with **Dictate notes** (or type the notes), click **Structure notes**, review, then approve it. Sample wording is in [docs/DEMO_SCRIPT.md](docs/DEMO_SCRIPT.md).
+
+### Step 6: call as the patient
+
+Open **Call AIERA**, keep **Registered mobile (demo)** selected, press **Call**, and give Patient ID `1001`. Hold the **Spacebar** to speak and release it to send. Allow the microphone when asked.
+
+### Step 7: callback
+
+Keep **Patient Callback Console** (http://localhost:3000/patient-callback) open in a second tab. Ask the agent something that needs the doctor and agree to send it. Reply to the ticket under **Escalations** as the doctor, then answer the ringing call.
+
+### Stop
+
+Press `Ctrl+C` in the terminal, or run `docker compose down`. Your data is kept. `docker compose down -v` also erases it.
+
+<details>
+<summary>Troubleshooting</summary>
+
+| Problem | Fix |
+| --- | --- |
+| Port 3000 is already in use | Stop the other program, or change `"3000:3000"` to `"3001:3000"` in `docker-compose.yml` and open http://localhost:3001 |
+| Page loads but says it cannot reach the backend | The API is still starting. Wait about 30 seconds and refresh, or run `docker compose logs backend` |
+| No voice, and the log says `Voice models are not available ... Required inputs (['tokens']) are missing` | Fixed in the current version. Run `git pull`, then `docker compose up --build` |
+| Voice says the model is not installed | The model download failed during the build (no internet). Rebuild with internet: `docker compose build --no-cache backend` |
+| Container is killed or restarts | Give Docker more memory (Docker Desktop, Settings, Resources, 4 GB or more) |
+| Start again from an empty database | `docker compose down -v` then `docker compose up --build` |
+
+</details>
+
+**Optional AI key:** copy `.env.example` to `.env`, set `GROQ_API_KEY_1`, and start again for full language-model replies.
+
 ## Overview
 
 Aiera Care is a voice-first outpatient assistant for hospitals. Patients call and talk to an AI agent that answers from their own approved medical record, and anything that needs a doctor becomes a prioritised escalation ticket. When the doctor replies, the system calls the patient back automatically, verifies who they are, and delivers the doctor's advice in plain spoken language.
@@ -31,53 +98,6 @@ The callback is **simulated** (a second browser tab acts as the patient's phone)
 ### Doctor's view of the callback
 
 [![Doctor callback panel](docs/screenshots/05-doctor-callback-panel.jpg)](docs/screenshots/05-doctor-callback-panel.jpg)
-
-## Quick Start (Docker)
-
-**One command, no keys, no setup files.**
-
-```bash
-git clone https://github.com/Arshath015/aiera-care.git
-cd aiera-care
-docker compose up --build
-```
-
-Then open **http://localhost:3000**. That is the whole app (web screens and API behind one port).
-
-- **Needs:** Docker with Compose v2, about 4 GB of free memory for Docker, and internet for the first build.
-- **First build:** 5 to 15 minutes. It downloads the local voice models (about 500 MB) once. Later starts take seconds.
-- **No keys:** the app starts and shows its main screen without any API key or `.env` file. Without an AI key the agent uses its built-in record-grounded answers, and `GET /api/health` says "AI key not set".
-- **Sign in:** username `doctor`, password `demo`.
-- **Automatic check:** the badge above is a GitHub Actions run that performs exactly this command on a clean Linux machine and checks the screen, the API, the login and the voice models.
-
-<details>
-<summary>Troubleshooting</summary>
-
-| Problem | Fix |
-| --- | --- |
-| Port 3000 is already in use | Stop the other program, or change `"3000:3000"` to `"3001:3000"` in `docker-compose.yml` and open http://localhost:3001 |
-| Page loads but says it cannot reach the backend | The API is still starting. Wait about 30 seconds and refresh, or run `docker compose logs backend` |
-| Voice says the model is not installed | The model download failed during the build (no internet). Rebuild with internet: `docker compose build --no-cache backend` |
-| Container is killed or restarts | Give Docker more memory (Docker Desktop, Settings, Resources, 4 GB or more) |
-| Start again from an empty database | `docker compose down -v` then `docker compose up --build` |
-
-</details>
-
-The app starts empty on purpose: the doctor is the only account. To try the whole flow, follow [docs/DEMO_SCRIPT.md](docs/DEMO_SCRIPT.md). In short:
-
-1. As the doctor, register a patient with Patient ID `1001`, OP ID `281120261001` and mobile `+91 90000 00011`, then dictate and approve an OP consultation.
-2. Open **Call AIERA**, choose the registered demo number, enter Patient ID `1001`, and talk (hold the **Spacebar** to speak, release to send).
-3. Let the agent raise an escalation, reply to it as the doctor, and answer the callback in **Patient Callback Console**.
-
-### What runs without keys
-
-| Feature | Without an AI key | With `GROQ_API_KEY_1` |
-| --- | --- | --- |
-| Whole app starts and shows its main screen | Yes | Yes |
-| Doctor console, tickets, callbacks, retries | Yes | Yes |
-| Voice in and out (local Whisper and Kokoro) | Yes | Yes |
-| Agent answers | Built-in, record-grounded answers | Full language-model answers and wording |
-| Health check | `GET /api/health` says "AI key not set" | Reports the key as configured |
 
 ## Tech Stack
 
@@ -184,6 +204,16 @@ npm run dev                     # http://127.0.0.1:4173
 ```
 
 For local voice, download `kokoro-v1.0.onnx` and `voices-v1.0.bin` from the [kokoro-onnx releases](https://github.com/thewh1teagle/kokoro-onnx/releases/tag/model-files-v1.0) into `backend/`. The Whisper model downloads itself on first use. Without them the app still starts and the voice features say the model is missing.
+
+### What runs without keys
+
+| Feature | Without an AI key | With `GROQ_API_KEY_1` |
+| --- | --- | --- |
+| Whole app starts and shows its main screen | Yes | Yes |
+| Doctor console, tickets, callbacks, retries | Yes | Yes |
+| Voice in and out (local Whisper and Kokoro) | Yes | Yes |
+| Agent answers | Built-in, record-grounded answers | Full language-model answers and wording |
+| Health check | `GET /api/health` says "AI key not set" | Reports the key as configured |
 
 ## Environment Variables
 

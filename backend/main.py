@@ -583,8 +583,10 @@ def get_kokoro():
                     phonemes = phonemes[:MAX_PHONEME_LENGTH]
                     tokens = np.array(self.tokenizer.tokenize(phonemes), dtype=np.int64)
                     voice = voice[len(tokens)]
+                    # Kokoro ONNX exports name the token input differently ("input_ids" or "tokens").
+                    input_names = {item.name for item in self.sess.get_inputs()}
                     inputs = {
-                        "input_ids": [[0, *tokens, 0]],
+                        "input_ids" if "input_ids" in input_names else "tokens": [[0, *tokens, 0]],
                         "style": np.array(voice, dtype=np.float32),
                         "speed": np.array([speed], dtype=np.float32),
                     }

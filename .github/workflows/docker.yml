@@ -1,7 +1,7 @@
 name: Docker smoke test
 
 # Proves the one-command start works on a clean Linux machine: docker compose up --build, then the main screen,
-# the API, the demo doctor login and the voice models are checked.
+# the API, the demo doctor login, the voice models and real speech output and recognition are checked.
 on:
   push:
   pull_request:
@@ -40,6 +40,21 @@ jobs:
 
       - name: Voice models were installed in the image
         run: curl -fs http://localhost:3000/api/health | grep -F '"voice_models_installed":true'
+
+      - name: Voice speaks and is understood
+        run: |
+          docker compose exec -T backend python - <<'PY'
+          import io, soundfile, main
+          samples, rate = main.get_kokoro().create("Hello, how can I help you today?", voice="af_sarah", speed=0.95, lang="en-us")
+          audio = io.BytesIO()
+          soundfile.write(audio, samples, rate, format="WAV")
+          audio.seek(0)
+          from faster_whisper import WhisperModel
+          segments, _ = WhisperModel("base.en", device="cpu", compute_type="int8").transcribe(audio)
+          heard = " ".join(segment.text for segment in segments)
+          print("Heard:", heard)
+          assert "help you" in heard.lower()
+          PY
 
       - name: Show logs if something failed
         if: failure()
