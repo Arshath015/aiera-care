@@ -5,3 +5,13 @@
 **/.venv/
 node_modules/
 dist/
+
+# Local-only files: logs, database backups, private notes
+*.log
+*.db.backup*
+aiera.db.backup*
+docs/updates.txt
+docs/script.md
+docs/test-call.md
+docs/submission-things.md
+docs/submission_rules.md

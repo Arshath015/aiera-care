@@ -1,0 +1,29 @@
+# Start everything with one command:   docker compose up --build
+# Then open http://localhost:3000
+#
+# No secret keys are needed to start. Without an AI key the agent uses its built-in, record-grounded answers and the
+# app says so; add GROQ_API_KEY_1 (see .env.example) to turn on the full language-model replies.
+services:
+  backend:
+    build: ./backend
+    environment:
+      AIERA_SECRET: ${AIERA_SECRET:-aiera-demo-secret-change-me}
+      GROQ_MODEL: ${GROQ_MODEL:-openai/gpt-oss-120b}
+      GROQ_API_KEY_1: ${GROQ_API_KEY_1:-}
+      GROQ_API_KEY_2: ${GROQ_API_KEY_2:-}
+      GROQ_API_KEY_3: ${GROQ_API_KEY_3:-}
+    volumes:
+      - aiera-data:/data
+    restart: unless-stopped
+
+  frontend:
+    build: ./frontend
+    ports:
+      - "3000:3000"
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  aiera-data:

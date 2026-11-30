@@ -1,118 +1,197 @@
-# AIERA Care
+# Aiera Care
 
-AIERA Care is a local, end-to-end prototype for a hospital-connected, voice-first outpatient support platform. It includes a React operations dashboard and a FastAPI multi-agent backend with SQLite persistence.
+![React](https://img.shields.io/badge/React-20232A?style=for-the-badge&logo=react&logoColor=61DAFB)
+![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?style=for-the-badge&logo=typescript&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-009688?style=for-the-badge&logo=fastapi&logoColor=white)
+![Python](https://img.shields.io/badge/Python-3776AB?style=for-the-badge&logo=python&logoColor=white)
+![SQLite](https://img.shields.io/badge/SQLite-003B57?style=for-the-badge&logo=sqlite&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker-2496ED?style=for-the-badge&logo=docker&logoColor=white)
+![Groq](https://img.shields.io/badge/LLM-Groq-F55036)
+![Status](https://img.shields.io/badge/Status-Hackathon%20Prototype-red)
 
-## Implemented
+## Overview
 
-- Role-gated login for doctor, nurse and administrator demo accounts
-- Dashboard metrics and analytics
-- Patient search and patient detail profiles
-- Source-attributed medical records
-- Conversation history and detail timelines
-- Doctor workspace
-- Escalation ticket workflow with assignment, status and response updates
-- Doctor-approved follow-up management
-- Agent execution history
-- Administrator audit log
-- Simulated voice session with patient verification, language selection, browser microphone/speech recognition, browser text-to-speech, agent handoffs and persisted conversation/ticket records
-- Emergency symptom guidance and medication/dosage escalation behavior
+Aiera Care is a voice-first outpatient assistant for hospitals. Patients call and talk to an AI agent that answers from their own approved medical record, and anything that needs a doctor becomes a prioritised escalation ticket. When the doctor replies, the system calls the patient back automatically, verifies who they are, and delivers the doctor's advice in plain spoken language.
 
-## Architecture
+The agent never invents medical information. It speaks only from the patient's record and the doctor's approved notes, tells the patient when something is not in the record, and offers to ask the care team. Urgent situations are handled differently from routine ones: a high-priority doctor message is delivered immediately after identity verification, in a firmer voice, with no small talk.
 
-- `frontend/`: React, TypeScript, Vite, Lucide and Recharts
-- `backend/main.py`: FastAPI application, SQLAlchemy models, deterministic seed data and orchestrated voice workflow
-- `backend/aiera.db`: Local SQLite database
-- SQLAlchemy is used with a PostgreSQL-compatible model shape; set `DATABASE_URL` to a PostgreSQL URL for a deployment database
+The callback is **simulated** (a second browser tab acts as the patient's phone). No real phone call or SMS is ever placed.
 
-This prototype uses simulated hospital data and browser/adapter-based voice providers. It is not a real telephony or clinical system.
+## Screenshots
 
-## Run locally
+| Portal selection | Urgent doctor callback |
+| --- | --- |
+| [![Portal selection](docs/screenshots/01-portal-selection.jpg)](docs/screenshots/01-portal-selection.jpg) | [![Urgent callback conversation](docs/screenshots/02-urgent-callback-conversation.jpg)](docs/screenshots/02-urgent-callback-conversation.jpg) |
 
-Backend:
+| Phone escalations (bulk select, archive, delete) | Incoming callback on the patient's phone |
+| --- | --- |
+| [![Phone escalations](docs/screenshots/03-phone-escalations.jpg)](docs/screenshots/03-phone-escalations.jpg) | [![Incoming callback](docs/screenshots/04-callback-incoming.jpg)](docs/screenshots/04-callback-incoming.jpg) |
 
-```powershell
-cd D:\Projects\aiera-care\backend
+### Doctor's view of the callback
+
+[![Doctor callback panel](docs/screenshots/05-doctor-callback-panel.jpg)](docs/screenshots/05-doctor-callback-panel.jpg)
+
+## Quick Start (Docker)
+
+You need Docker with Compose. No account, API key or `.env` file is required to start.
+
+```bash
+git clone https://github.com/Arshath015/aiera-care.git
+cd aiera-care
+docker compose up --build
+```
+
+Open **http://localhost:3000**. The first build downloads the local voice models (about 500 MB), so it takes a few minutes.
+
+Sign in with the demo doctor account: username `doctor`, password `demo`.
+
+The app starts empty on purpose: the doctor is the only account. To try the whole flow, follow [docs/DEMO_SCRIPT.md](docs/DEMO_SCRIPT.md). In short:
+
+1. As the doctor, register a patient with Patient ID `1001`, OP ID `281120261001` and mobile `+91 90000 00011`, then dictate and approve an OP consultation.
+2. Open **Call AIERA**, choose the registered demo number, enter Patient ID `1001`, and talk (hold the **Spacebar** to speak, release to send).
+3. Let the agent raise an escalation, reply to it as the doctor, and answer the callback in **Patient Callback Console**.
+
+### What runs without keys
+
+| Feature | Without an AI key | With `GROQ_API_KEY_1` |
+| --- | --- | --- |
+| Whole app starts and shows its main screen | Yes | Yes |
+| Doctor console, tickets, callbacks, retries | Yes | Yes |
+| Voice in and out (local Whisper and Kokoro) | Yes | Yes |
+| Agent answers | Built-in, record-grounded answers | Full language-model answers and wording |
+| Health check | `GET /api/health` says "AI key not set" | Reports the key as configured |
+
+## Tech Stack
+
+| Component | Technology |
+| --- | --- |
+| Frontend | React 19, TypeScript, Vite, React Router |
+| Backend | FastAPI, SQLAlchemy, Pydantic |
+| Database | SQLite |
+| Agent orchestration | LangGraph (intent, records, safety, answer) |
+| Speech to text | faster-whisper (`base.en`), runs locally |
+| Text to speech | Kokoro 82M (ONNX), runs locally |
+| Language model (optional) | Groq (`openai/gpt-oss-120b`) |
+| Medical references | MedlinePlus and DailyMed, cached |
+| Auth | Signed JWT tokens, scoped per role |
+| Packaging | Docker Compose, nginx |
+
+## Features
+
+### Voice call with caller verification
+The patient calls from a registered number, confirms a Patient ID, and then talks naturally. Push-to-talk (hold Space) keeps the microphone closed while the agent speaks.
+
+### Record-grounded answers
+Questions are answered from the patient's approved consultation, prescriptions and follow-ups. Missing fields are named ("no dosage recorded"), and an unanswerable question is never guessed.
+
+### Safety-aware agent team
+A Patient Support, Medical Record Retrieval, Safety and Triage, Doctor Coordination and Follow-up flow works through one controlled graph. New symptoms such as bleeding are raised as high priority and the patient is told to see the doctor.
+
+### Conversation state
+The agent remembers the pending doctor request, the open ticket and what it already asked. "Yes, please send, and how long will it take?" confirms the ticket and answers the question in the same turn, and nothing is asked twice.
+
+### Doctor console
+Patients and records, OP consultation dictation with AI extraction and approval, phone escalations with inline status, call transcripts, bulk select, archive and delete, and an agent activity log.
+
+### Automatic doctor-to-patient callback
+Saving a reply rings the patient's simulated phone. The agent verifies the Patient ID first, then reads the doctor's note in plain spoken wording. Routine replies ask permission first. High-priority and critical replies are delivered immediately and in a firmer voice.
+
+### Missed calls
+An unanswered call is retried once after 30 minutes. A second miss marks it **Not Answered** and shows a demo-only SMS follow-up. Nothing is sent.
+
+## System Architecture
+
+```
+Patient voice (hold Space)            Doctor reply (typed)
+        |                                      |
+        v                                      v
+ React web app  ----- /api ----->  FastAPI backend
+        |                              |
+ faster-whisper (STT)          LangGraph agent graph
+ Kokoro (TTS)                   |-- intent + conversation state
+                                |-- patient record retrieval
+                                |-- safety and triage
+                                '-- answer (Groq, optional)
+                                       |
+                                       v
+                                SQLite: patients, consultations,
+                                tickets, callbacks, call history
+                                       |
+                                       v
+                       Callback scheduler  ->  Patient Callback Console
+```
+
+## Project Structure
+
+```
+aiera-care/
+├── docker-compose.yml          one-command start (port 3000)
+├── .env.example                optional settings, placeholders only
+├── backend/
+│   ├── main.py                 API, data models, voice endpoints
+│   ├── patient_voice_graph.py  intent, safety and answer graph
+│   ├── callback_service.py     callback severity, wording and checks
+│   ├── caller_numbers.py       demo caller-number configuration
+│   ├── medical_knowledge.py    MedlinePlus / DailyMed lookup
+│   ├── groq_provider.py        optional language-model client
+│   ├── Dockerfile
+│   └── test_*.py               backend tests
+├── frontend/
+│   ├── src/                    portals, doctor console, voice logic
+│   ├── nginx.conf              serves the app, proxies /api
+│   └── Dockerfile
+└── docs/
+    ├── DEMO_SCRIPT.md          what to say in the demo
+    ├── TECHNICAL_NOTES.md      detailed behaviour notes
+    └── FUTURE_IMPLEMENTATION.md
+```
+
+## Local Development
+
+Requires Python 3.12+ and Node 22+.
+
+```bash
+# Backend
+cd backend
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe -m uvicorn main:app --reload --host 127.0.0.1 --port 8017
-```
+.venv\Scripts\activate          # macOS/Linux: source .venv/bin/activate
+pip install -r requirements.txt
+uvicorn main:app --host 127.0.0.1 --port 8017
 
-Frontend:
-
-```powershell
-cd D:\Projects\aiera-care\frontend
+# Frontend (new terminal)
+cd frontend
 npm install
-npm run dev
+npm run dev                     # http://127.0.0.1:4173
 ```
 
-Open the separate portals:
+For local voice, download `kokoro-v1.0.onnx` and `voices-v1.0.bin` from the [kokoro-onnx releases](https://github.com/thewh1teagle/kokoro-onnx/releases/tag/model-files-v1.0) into `backend/`. The Whisper model downloads itself on first use. Without them the app still starts and the voice features say the model is missing.
 
-- Hospital/staff portal: `http://127.0.0.1:4173/hospital`
-- Patient voice portal: `http://127.0.0.1:4173/patient`
+## Environment Variables
 
-Both use the same backend on dedicated port `8017`.
+All optional. See [.env.example](.env.example).
 
-## Demo accounts
+```bash
+AIERA_SECRET=replace-with-a-long-random-secret
+GROQ_MODEL=openai/gpt-oss-120b
+GROQ_API_KEY_1=
+```
 
-| Username | Password | Role |
-|---|---|---|
-| doctor | demo | Doctor |
-| nurse | demo | Nurse |
-| admin | demo | Administrator |
-
-## Groq setup
-
-The backend loads `backend/.env` on startup. Copy `backend/.env.example` to that private filename and populate only newly issued Groq credentials as `GROQ_API_KEY_1` through `GROQ_API_KEY_12`. Do not paste credentials into chat or commit `.env` files. Restart the backend after changes.
-
-The provider rotates keys between requests and retries another key after rate-limit or invalid-key responses. Rate-limited keys are cooled down using Groq's `Retry-After` header when available. `/api/voice/provider` reports provider availability without revealing secrets. Without configured keys, the voice demo still responds from authorized records using a local deterministic fallback.
-
-When Groq is enabled, the model receives a normalized record category and matching synthetic record excerpts only; raw caller text and patient or clinician identifiers are not sent. Use only synthetic demo data unless your organization has approved the required privacy, consent, and vendor arrangements. Emergency triage and clinical-escalation rules run locally before any model call.
-
-## Patient call demo
-
-1. Open `/patient`; this portal contains only the patient call experience.
-2. Enter the patient's ID or OP ID, consent, then speak the registered name to verify. If browser speech recognition is unavailable, the demo allows the name to be typed. For example, David is `PAT-1007` / `OP-261121` and Sam is `PAT-1008` / `OP-261122`.
-3. Use the iPhone-style call controls, microphone or text input. English is enabled for this demo.
-4. Ask "What was my blood pressure?" for a record-grounded response.
-5. Ask "Should I increase my medication dose?" or report a symptom to create an escalation ticket when clinical review is needed.
-6. Open `/hospital` and sign in to review the same conversation, agent activity and ticket. New open escalations are reflected by the hospital notification badge. Open an escalation's chat to review the call context and reply; the reply is saved to that shared conversation and presented to the patient on their next verified call.
-
-In the hospital portal's Medical records section, select a patient from the name, Patient ID and OP ID dropdown. Doctors and administrators can edit records; saving updates the source, author and audit log. Patient detail and conversation pages include a visible back link. Escalation chats open the patient's records in a side panel, so the conversation stays available.
-
-## Local natural voice model
-
-The patient call uses **Kokoro-82M ONNX** for Aiera Care text-to-speech and **faster-whisper `small.en`** for English speech-to-text. Both run locally through FastAPI and require no voice API key.
-
-Backend model files:
-
-- `backend/kokoro-v1.0.onnx`
-- `backend/voices-v1.0.bin`
-- Whisper is downloaded into the faster-whisper cache when first used.
-
-The Kokoro model files are intentionally excluded from Git. Download them from the [Kokoro ONNX model releases](https://github.com/thewh1teagle/kokoro-onnx/releases) and install the Python packages with `pip install -r backend/requirements.txt`.
-
-Patient calls are created only after the ID-and-name check. Name matching uses the browser's English speech transcript (with a typed fallback) and is not production-grade identity or voice-biometric verification. Patient tokens are scoped to that patient; staff APIs reject patient tokens. The patient portal cannot open hospital routes or retrieve another patient's records.
-
-## Environment variables
-
-- `DATABASE_URL`: SQLAlchemy database URL; defaults to `sqlite:///./aiera.db`
-- `AIERA_SECRET`: JWT signing secret; change before deployment
-- `GROQ_API_KEY_1` through `GROQ_API_KEY_12`: optional Groq API keys, read from `backend/.env`
-- `GROQ_MODEL`: optional Groq chat model override
-
-Copy `backend/.env.example` to `backend/.env` and add keys there. The private file is ignored by Git. Never put API keys in the frontend environment.
+Other settings: `DATABASE_URL`, `AIERA_WHISPER_MODEL`, `AIERA_ESCALATION_RESPONSE_TIME` (a sentence the agent may quote about reply times), `AIERA_CALLBACK_RETRY_MINUTES`, `AIERA_CORS_ORIGINS`.
 
 ## Tests
 
-```powershell
-cd D:\Projects\aiera-care\backend
-.\.venv\Scripts\python.exe -m unittest -v test_groq_provider
-.\.venv\Scripts\python.exe -m py_compile main.py groq_provider.py
-
-cd D:\Projects\aiera-care\frontend
-npm run build
+```bash
+cd backend && python -m unittest test_patient_workflow test_voice_conversation test_medical_knowledge test_groq_provider test_ticket_responses test_caller_verification test_callbacks
+cd frontend && npm test && npm run build
 ```
 
-## Safety boundary
+## Limitations
 
-The demo never creates diagnoses or prescriptions. It retrieves only records for the selected fictional patient and escalates medication changes or uncertain requests. Emergency guidance is returned immediately before or alongside ticket creation.
+- Telephony is simulated. No real call or SMS is placed.
+- Real-time interruption of the agent while it speaks is deferred (see [docs/FUTURE_IMPLEMENTATION.md](docs/FUTURE_IMPLEMENTATION.md)).
+- The local voice has no emotion control; urgency is shown through pace and wording.
+- This is a prototype with demo data and a demo login, not a clinical product.
+
+## Author
+
+Arshath, [github.com/Arshath015](https://github.com/Arshath015)
