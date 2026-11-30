@@ -5,13 +5,15 @@ This is a demo: the browser cannot know a caller's real phone number, so the cal
 already stored on mock patient 1001; the two unregistered numbers are dummies. Edit this file to
 change them. No SMS is ever sent.
 """
+import os
 import re
 
 # One registered number (the mock patient's own contact number) and two unregistered dummy numbers.
 DEMO_CALLER_NUMBERS = [
     {
         "key": "registered",
-        "number": "+91 90000 00011",
+        # Override locally with AIERA_DEMO_CALLER_NUMBER in backend/.env; never commit a real number.
+        "number": os.getenv("AIERA_DEMO_CALLER_NUMBER") or "+91 90000 00011",
         "label": "Registered mobile (demo)",
         # The existing mock patient this number is registered to. The first identifier (Patient ID or
         # OP ID) that matches a patient record is used; the number is stored in that patient's

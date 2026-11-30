@@ -311,9 +311,9 @@ function Patients({ auth }: { auth: NonNullable<TokenState> }) {
   }
   return <Page title="Patients" subtitle="Search and manage registered OP patients" actions={<div className="page-head-actions">{canCreate && !showArchived && <button className="primary" onClick={() => { setCreateError(''); setShowCreateForm(current => !current) }}><Plus />Add patient</button>}<button className="secondary" type="button" onClick={toggleArchived}>{showArchived ? 'Hide archived' : 'Show archived'}</button><button className="secondary" onClick={load}>Search</button></div>}>
     {showCreateForm && <form className="panel patient-create-form demographic-editor" onSubmit={createPatient}>
-      <div><h3>Register a patient</h3><p>Enter the hospital-assigned Patient ID and OP ID. No clinical history is created automatically.</p></div>
-      <label>Patient ID<input value={newPatient.id} onChange={event => updatePatientField('id', event.target.value)} maxLength={40} required /></label>
-      <label>OP ID<input value={newPatient.op_id} onChange={event => updatePatientField('op_id', event.target.value)} maxLength={40} required /></label>
+      <div><h3>Register a patient</h3><p>Leave Patient ID and OP ID empty to create them automatically. No clinical history is created automatically.</p></div>
+      <label>Patient ID<input value={newPatient.id} onChange={event => updatePatientField('id', event.target.value)} maxLength={40} placeholder="Created automatically" /></label>
+      <label>OP ID<input value={newPatient.op_id} onChange={event => updatePatientField('op_id', event.target.value)} maxLength={40} placeholder="Created automatically" /></label>
       <label>Full name<input value={newPatient.name} onChange={event => updatePatientField('name', event.target.value)} minLength={2} maxLength={120} required /></label>
       <label>Contact number<input value={newPatient.phone} onChange={event => updatePatientField('phone', event.target.value)} maxLength={40} /></label>
       <label>Age<input type="number" min="0" max="130" value={newPatient.age} onChange={event => updatePatientField('age', event.target.value)} /></label>

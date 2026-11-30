@@ -3,6 +3,7 @@ from typing import Any, Callable, Literal, Optional
 import asyncio
 import os
 import re
+import secrets
 import uuid
 import io
 import difflib
@@ -853,8 +854,9 @@ class FollowUpCreate(BaseModel):
 
 
 class PatientCreate(BaseModel):
-    id: str = Field(min_length=1, max_length=40)
-    op_id: str = Field(min_length=1, max_length=40)
+    # Left empty, both identifiers are generated: Patient IDs count up from 1001, OP IDs are random.
+    id: str = Field(default="", max_length=40)
+    op_id: str = Field(default="", max_length=40)
     name: str = Field(min_length=2, max_length=120)
     phone: str = Field(default="", max_length=40)
     age: Optional[int] = Field(default=None, ge=0, le=130)
@@ -2112,15 +2114,39 @@ def patients(q: str = "", include_archived: bool = False, s: Session = Depends(d
     return [serial(r) for r in rows]
 
 
+FIRST_PATIENT_NUMBER = 1001
+
+
+def identifier_in_use(s: Session, value: str) -> bool:
+    return s.query(Patient).filter((Patient.id == value) | (Patient.op_id == value)).first() is not None
+
+
+def next_patient_id(s: Session) -> str:
+    """The number after the highest numeric Patient ID, starting at 1001. Archived records still count."""
+    numbers = [int(value) for (value,) in s.query(Patient.id).all() if re.fullmatch(r"[0-9]{1,9}", value)]
+    number = max([FIRST_PATIENT_NUMBER, *(value + 1 for value in numbers)])
+    while identifier_in_use(s, str(number)):
+        number += 1
+    return str(number)
+
+
+def random_op_id(s: Session) -> str:
+    """An unused random eight-digit OP ID."""
+    while True:
+        value = str(10_000_000 + secrets.randbelow(90_000_000))
+        if not identifier_in_use(s, value):
+            return value
+
+
 @app.post("/api/patients")
 def create_patient(body: PatientCreate, s: Session = Depends(db), user=Depends(current_user)):
     if user["role"] not in ("doctor", "admin"):
         raise HTTPException(403, "Patient registration requires doctor or administrator access")
-    patient_id = body.id.strip().upper()
-    op_id = body.op_id.strip().upper()
     name = body.name.strip()
-    if not patient_id or not op_id or not name:
-        raise HTTPException(400, "Patient ID, OP ID, and name are required")
+    if not name:
+        raise HTTPException(400, "Name is required")
+    patient_id = body.id.strip().upper() or next_patient_id(s)
+    op_id = body.op_id.strip().upper() or random_op_id(s)
     existing = s.query(Patient).filter(
         (Patient.id == patient_id) | (Patient.op_id == op_id)
     ).first()

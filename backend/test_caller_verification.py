@@ -89,6 +89,25 @@ class RegisteredCallerVerificationTests(unittest.TestCase):
             json={"patient_identifier": identifier, "consent": True, "caller_token": token},
         )
 
+    def test_blank_identifiers_are_generated(self):
+        token = jwt.encode({"sub": "doctor", "name": "Doctor", "role": "doctor"}, SECRET, algorithm="HS256")
+        headers = {"Authorization": f"Bearer {token}"}
+        created = []
+        for name in ("Auto One", "Auto Two"):
+            response = self.client.post("/api/patients", json={"name": name}, headers=headers)
+            self.assertEqual(response.status_code, 200, response.text)
+            created.append(response.json())
+        first, second = created
+        self.assertGreaterEqual(int(first["id"]), 1001)
+        self.assertEqual(int(second["id"]), int(first["id"]) + 1)
+        for patient in created:
+            self.assertRegex(patient["op_id"], r"^[1-9][0-9]{7}$")
+        self.assertNotEqual(first["op_id"], second["op_id"])
+        # Remove them so Patient ID 1001 does not leak into the demo-number test.
+        with SessionLocal() as session:
+            session.query(Patient).filter(Patient.id.in_([item["id"] for item in created])).delete()
+            session.commit()
+
     # ---- the four required scenarios ----
 
     def test_registered_number_and_correct_id_authenticates_and_greets(self):
@@ -215,7 +234,8 @@ class RegisteredCallerVerificationTests(unittest.TestCase):
         self.assertEqual(len({item["number"] for item in numbers}), 3)
         self.assertTrue(all("(demo)" in item["label"] for item in numbers))
         registered, *unregistered = numbers
-        self.assertEqual(caller_numbers.normalize_number(registered["number"]), "9000000011")
+        expected = os.getenv("AIERA_DEMO_CALLER_NUMBER") or "+91 90000 00011"
+        self.assertEqual(registered["number"], expected)
         self.assertTrue(all(item["number"].startswith("+91 90000 000") for item in unregistered))
 
     def test_the_demo_registered_number_is_stored_on_the_configured_mock_patient(self):
