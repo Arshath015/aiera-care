@@ -5,3 +5,7 @@ __pycache__/
 *.onnx
 *.bin
 *.wav
+
+# Local logs and database backups
+*.log
+*.db.backup*

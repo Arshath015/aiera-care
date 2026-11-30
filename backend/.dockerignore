@@ -1,0 +1,11 @@
+.venv
+__pycache__
+*.pyc
+.env
+*.db
+*.db.backup*
+*.onnx
+*.bin
+*.wav
+*.log
+test_*.py

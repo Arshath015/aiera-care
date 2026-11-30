@@ -7,6 +7,8 @@ python-jose==3.5.0
 python-multipart==0.0.34
 httpx==0.28.1
 python-dotenv==1.2.4
+langgraph>=1.0,<2.0
+langchain-core>=1.0,<2.0
 kokoro-onnx==0.4.7
 faster-whisper==1.2.1
 soundfile==0.14.0
