@@ -43,6 +43,7 @@ from main import (  # noqa: E402
     engine,
     is_valid_patient_voice_utterance,
     retrieve_patient_voice_records,
+    resolve_database_url,
 )
 from patient_voice_graph import classify_intent  # noqa: E402
 from jose import jwt  # noqa: E402
@@ -97,6 +98,39 @@ def fake_voice_completion(messages, **_kwargs):
         answer = f"Hello, {patient_name}, how can I help you today?" if question.strip() in {"hello", "hi", "hey"} else "I can help with that. What would you like to know?"
 
     return answer, 1
+
+
+class DatabaseUrlResolutionTests(unittest.TestCase):
+    def test_prefers_postgres_integration_url_and_removes_prisma_only_params(self):
+        resolved = resolve_database_url({
+            "DATABASE_POSTGRES_URL": (
+                "postgres://db-user:example@db.example.test/aiera"
+                "?pgbouncer=true&connection_limit=1&schema=public&sslmode=require&connect_timeout=10"
+            ),
+            "DATABASE_URL": "sqlite:///tmp/stale.db",
+        })
+
+        self.assertEqual(
+            resolved,
+            "postgresql+psycopg://db-user:example@db.example.test/aiera"
+            "?sslmode=require&connect_timeout=10",
+        )
+
+    def test_uses_prisma_url_when_primary_postgres_url_is_invalid(self):
+        resolved = resolve_database_url({
+            "DATABASE_POSTGRES_URL": "not-a-postgres-url",
+            "DATABASE_POSTGRES_PRISMA_URL": "postgres://db-user:example@db.example.test/aiera?pgbouncer=true",
+            "DATABASE_URL": "sqlite:///tmp/stale.db",
+        })
+
+        self.assertEqual(
+            resolved,
+            "postgresql+psycopg://db-user:example@db.example.test/aiera",
+        )
+
+    def test_vercel_fails_closed_without_a_valid_postgres_url(self):
+        with self.assertRaisesRegex(RuntimeError, "DATABASE_POSTGRES_URL"):
+            resolve_database_url({"VERCEL": "1", "DATABASE_URL": "sqlite:///tmp/stale.db"})
 
 
 class PatientWorkflowTests(unittest.TestCase):
@@ -436,6 +470,12 @@ class PatientWorkflowTests(unittest.TestCase):
         confirmed = stream_turn("Yes, please let my doctor know")
         ticket = confirmed["ticket"]
         self.assertIsNone(ticket["consultation_id"])
+
+        with SessionLocal() as fresh_session:
+            persisted_ticket = fresh_session.get(Ticket, ticket["id"])
+            self.assertIsNotNone(persisted_ticket)
+            self.assertEqual(persisted_ticket.source, "PHONE CALL")
+            self.assertEqual(persisted_ticket.status, "Open")
 
         with self.assertLogs("main", level="INFO") as captured_logs:
             listed = self.client.get(

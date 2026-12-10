@@ -14,6 +14,7 @@ from time import perf_counter, process_time
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from threading import Lock
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
@@ -52,13 +53,52 @@ import caller_numbers
 from safety_rules import assess_urgency
 import callback_service
 
-DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./aiera.db")
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s %(name)s %(message)s",
 )
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
+
+POSTGRES_DATABASE_ENV_VARS = ("DATABASE_POSTGRES_URL", "DATABASE_POSTGRES_PRISMA_URL")
+PRISMA_ONLY_QUERY_PARAMS = {"pgbouncer", "connection_limit", "pool_timeout", "schema", "sslaccept"}
+
+
+def resolve_database_url(environ: Optional[dict[str, str]] = None) -> str:
+    environment = os.environ if environ is None else environ
+    configured_postgres_vars = [name for name in POSTGRES_DATABASE_ENV_VARS if environment.get(name)]
+
+    for env_name in (*POSTGRES_DATABASE_ENV_VARS, "DATABASE_URL"):
+        candidate = environment.get(env_name)
+        if not candidate:
+            continue
+        try:
+            parsed = urlsplit(candidate)
+            if (
+                parsed.scheme.lower() not in {"postgres", "postgresql", "postgresql+psycopg"}
+                or not parsed.hostname
+                or not parsed.path.strip("/")
+            ):
+                continue
+            query = urlencode([
+                (key, value)
+                for key, value in parse_qsl(parsed.query, keep_blank_values=True)
+                if key.casefold() not in PRISMA_ONLY_QUERY_PARAMS
+            ])
+        except ValueError:
+            continue
+
+        return urlunsplit(("postgresql+psycopg", parsed.netloc, parsed.path, query, ""))
+
+    if configured_postgres_vars or environment.get("VERCEL", "").casefold() in {"1", "true"}:
+        raise RuntimeError(
+            "A valid PostgreSQL database URL is required; configure "
+            "DATABASE_POSTGRES_URL, DATABASE_POSTGRES_PRISMA_URL, or DATABASE_URL."
+        )
+    return environment.get("DATABASE_URL") or "sqlite:///./aiera.db"
+
+
+DATABASE_URL = resolve_database_url()
 engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {})
 SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
 SECRET = os.getenv("AIERA_SECRET", "local-development-secret")
@@ -5219,15 +5259,18 @@ async def patient_voice_session_stream(
         except RuntimeError:
             logger.info("Patient voice stream client disconnected")
 
+    def process_stream_turn():
+        with SessionLocal() as stream_session:
+            return process_voice_request(
+                staff_request,
+                stream_session,
+                {"name": patient_user["name"], "role": "patient"},
+                stream_token,
+                cancellation_token,
+            )
+
     async def stream_events():
-        work = asyncio.create_task(asyncio.to_thread(
-            process_voice_request,
-            staff_request,
-            s,
-            {"name": patient_user["name"], "role": "patient"},
-            stream_token,
-            cancellation_token,
-        ))
+        work = asyncio.create_task(asyncio.to_thread(process_stream_turn))
         try:
             while True:
                 if cancellation_token.cancelled:
@@ -5537,6 +5580,7 @@ def persist_patient_phone_escalation(
         timestamp=datetime.now().isoformat(),
     ))
     s.commit()
+    s.refresh(ticket)
     return {"ticket": ticket_payload(ticket, s), "created": True}
 
 
