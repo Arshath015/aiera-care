@@ -340,6 +340,72 @@ class PatientWorkflowTests(unittest.TestCase):
             self.assertEqual(saved_state["last_discussed_symptom"], question)
             self.assertEqual(saved_state["verified_patient_name"], "Workflow Test Patient")
 
+    def test_streamed_voice_confirmation_ticket_is_listed_as_a_phone_escalation(self):
+        with SessionLocal() as session:
+            visit = Visit(
+                patient_id=self.patient_id,
+                op_id=self.op_id,
+                date="2026-12-01",
+                department="General Medicine",
+                doctor="Dr Test",
+                diagnosis="Skin irritation",
+                summary="Recent leg irritation",
+                reason="Leg itching",
+            )
+            session.add(visit)
+            session.commit()
+            consultation_id = visit.id
+
+        verified = self.client.post(
+            "/api/patient/verify",
+            json={"patient_identifier": self.patient_id, "consent": True},
+        )
+        patient_headers = {"Authorization": f"Bearer {verified.json()['token']}"}
+
+        def stream_turn(text):
+            response = self.client.post(
+                "/api/patient/voice/session/stream",
+                headers=patient_headers,
+                json={
+                    "text": text,
+                    "consent": True,
+                    "conversation_id": verified.json()["conversation_id"],
+                },
+            )
+            self.assertEqual(response.status_code, 200, response.text)
+            events = [
+                json.loads(line.removeprefix("data: "))
+                for line in response.text.splitlines()
+                if line.startswith("data: ")
+            ]
+            result = next(event["result"] for event in events if event["type"] == "result")
+            return result
+
+        offered = stream_turn("My leg is bleeding.")
+        self.assertEqual(offered["escalation_offer"]["priority"], "High")
+        confirmed = stream_turn("Yes, please let my doctor know")
+        ticket = confirmed["ticket"]
+        self.assertTrue(ticket["id"].startswith("TKT-"))
+        self.assertEqual(ticket["source"], "PHONE CALL")
+        self.assertEqual(ticket["channel"], "Patient phone call")
+        self.assertEqual(ticket["status"], "Open")
+        self.assertEqual(ticket["priority"], "High")
+        self.assertEqual(ticket["department"], "OP Clinical Team")
+        self.assertEqual(ticket["assignee"], None)
+        self.assertEqual(ticket["consultation_id"], consultation_id)
+
+        with SessionLocal() as session:
+            session.get(Ticket, ticket["id"]).source = " PHONE CALL "
+            session.commit()
+        staff_headers = self.headers()
+        listed = self.client.get("/api/tickets", headers=staff_headers)
+        self.assertEqual(listed.status_code, 200, listed.text)
+        listed_ticket = next(row for row in listed.json() if row["id"] == ticket["id"])
+        self.assertEqual(listed_ticket["source"], "PHONE CALL")
+        dashboard = self.client.get("/api/dashboard", headers=staff_headers)
+        self.assertEqual(dashboard.status_code, 200, dashboard.text)
+        self.assertIn(ticket["id"], {row["id"] for row in dashboard.json()["phone_escalation_items"]})
+
     def test_new_symptom_reply_summarizes_prior_visit_without_chart_dump(self):
         raw_visit_note = (
             "itching and redness on the right leg for 5 days; mild skin irritation on the right foot and leg"

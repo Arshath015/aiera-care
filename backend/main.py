@@ -987,8 +987,8 @@ def ticket_payload(ticket, s: Session):
     patient = s.get(Patient, ticket.patient_id)
     payload["patient_name"] = patient.name if patient else "Unknown patient"
     conversation = s.get(Conversation, ticket.conversation_id) if ticket.conversation_id else None
-    channel = (conversation.channel or "").upper() if conversation else ""
-    source = (ticket.source or "").upper()
+    channel = (conversation.channel or "").strip().upper() if conversation else ""
+    source = (ticket.source or "").strip().upper()
     if not source:
         source = (
             "PATIENT CHAT" if "PATIENT CHAT" in channel
