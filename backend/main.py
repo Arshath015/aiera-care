@@ -36,9 +36,10 @@ from sqlalchemy import (
     select,
     text,
 )
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import DeclarativeBase, Session, relationship, sessionmaker
 from groq_provider import GroqCancellationToken, GroqRequestCancelled, GroqUnavailable, groq_keys
+from demo_database_import import merge_sqlite_database
 from medical_knowledge import medical_knowledge
 from patient_voice_graph import ASK_CARE_TEAM_MARKER, is_followup_question, run_patient_voice_graph, split_confirmation
 from patient_voice_graph import ticket_ack as ticket_ack_line
@@ -1587,6 +1588,41 @@ app.add_middleware(
     allow_headers=["*"],
     expose_headers=["Server-Timing", "X-Voice-Trace-Id"],
 )
+
+
+@app.post("/api/admin/import-demo-database")
+async def import_demo_database(
+    database_file: UploadFile = File(...),
+    s: Session = Depends(db),
+    user=Depends(current_user),
+):
+    if user["role"] not in ("doctor", "admin"):
+        raise HTTPException(403, "Demo database import requires doctor or administrator access")
+    if engine.dialect.name != "postgresql":
+        raise HTTPException(409, "Demo database import is only available for PostgreSQL")
+    if s.query(Patient).count() != 0:
+        raise HTTPException(409, "Import stopped because production already contains patient records")
+
+    content = await database_file.read(2 * 1024 * 1024 + 1)
+    if len(content) > 2 * 1024 * 1024:
+        raise HTTPException(413, "Demo database file exceeds the 2 MB limit")
+    if not content.startswith(b"SQLite format 3\x00"):
+        raise HTTPException(400, "The uploaded file is not a SQLite database")
+
+    imported_rows: dict[str, int]
+    with tempfile.TemporaryDirectory() as temp_dir:
+        source_path = os.path.join(temp_dir, "demo.sqlite")
+        with open(source_path, "wb") as source_file:
+            source_file.write(content)
+        try:
+            imported_rows = merge_sqlite_database(source_path, engine, Base.metadata)
+        except ValueError as error:
+            raise HTTPException(400, str(error)) from error
+        except SQLAlchemyError as error:
+            logger.error("demo database import failed: %s", type(error).__name__)
+            raise HTTPException(500, "Demo data import failed; production records were not overwritten") from error
+
+    return {"imported_rows": imported_rows}
 
 
 def seed():
