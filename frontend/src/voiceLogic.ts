@@ -6,6 +6,23 @@ export const normalizeSpeech = (value: string) => value.toLocaleLowerCase()
   .replace(/\s+/g, ' ')
   .trim()
 
+const identityNameCandidates = (patientName: string) => {
+  const words = normalizeSpeech(patientName).split(' ').filter(Boolean)
+  return words.map((_, index) => words.slice(0, words.length - index).join(' '))
+}
+
+export const isIdentityDenial = (spoken: string, patientName: string) => {
+  const phrase = normalizeSpeech(spoken)
+  return identityNameCandidates(patientName).some(name =>
+    new RegExp(`\\b(?:not|never)\\s+${name.replace(/ /g, '\\s+')}\\b`).test(phrase))
+}
+
+export const hasPatientIdentityConfirmation = (spoken: string, patientName: string) => {
+  const phrase = ` ${normalizeSpeech(spoken)} `
+  return !isIdentityDenial(spoken, patientName)
+    && identityNameCandidates(patientName).some(name => phrase.includes(` ${name} `))
+}
+
 // "Oh, yes, please" is still a yes: hesitation words before the answer are ignored.
 const LEADING_FILLERS = /^(?:(?:oh|uh+|um+|hm+|ah|er|well|so|alright|all right)\b[\s,.!-]*)+/i
 

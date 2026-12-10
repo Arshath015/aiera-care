@@ -218,6 +218,15 @@ class ResponseStyleTest(unittest.TestCase):
         self.assertIsNone(main.extract_patient_name_claim("I'm also bleeding in my right leg"))
         self.assertIsNone(main.extract_patient_name_claim("Oh, hello. I'm out of it clearly"))
         self.assertIsNone(main.extract_patient_name_claim("I'm dizzy"))
+        utterance = (
+            "oh my god this is Arshath actually I wanted to check my last op e prescription "
+            "how many days am I supposed to take the tablet and apply the lotion?"
+        )
+        self.assertEqual(main.extract_patient_name_claim(utterance), "Arshath")
+        self.assertTrue(main.has_patient_identity_confirmation(utterance, "Arshath"))
+        self.assertFalse(main.is_identity_denial(utterance, "Arshath"))
+        self.assertTrue(main.is_identity_denial("No, I am not Arshath", "Arshath"))
+        self.assertFalse(main.has_patient_identity_confirmation("No, I am not Arshath", "Arshath"))
         self.assertTrue(main.patient_name_matches_claim("Asha", "Asha Farwyz"))
         self.assertFalse(main.patient_name_matches_claim("Alderman", "Asha Farwyz"))
 

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
-  classifyEscalationResponse, formatErrorMessage,
+  classifyEscalationResponse, formatErrorMessage, hasPatientIdentityConfirmation, isIdentityDenial,
   isNearBottom, isNewQuestionDuringEscalation, isReadResponseRequest, isTypingTarget,
   pickVariant, prefetchInOrder, pushToTalkKeyDown, pushToTalkKeyUp, shouldAutoScroll,
   splitConfirmation, splitForSpeech, withDoctorOffer,
@@ -18,6 +18,16 @@ test('natural spoken agreement and refusal are understood', () => {
     assert.equal(classifyEscalationResponse(no), 'no', no)
   }
   assert.equal(classifyEscalationResponse('what about the lotion'), 'unclear')
+})
+
+test('identity confirmation accepts a matching name after filler words but respects explicit denial', () => {
+  const transcript = 'oh my god this is Arshath actually I wanted to check my last op e prescription'
+  assert.equal(hasPatientIdentityConfirmation(transcript, 'Arshath'), true)
+  assert.equal(isIdentityDenial(transcript, 'Arshath'), false)
+  assert.equal(hasPatientIdentityConfirmation('my bad, actually, Arshath speaking', 'Arshath'), true)
+  assert.equal(isIdentityDenial('No, I am not Arshath', 'Arshath'), true)
+  assert.equal(hasPatientIdentityConfirmation('No, I am not Arshath', 'Arshath'), false)
+  assert.equal(isIdentityDenial('No, am I audible clearly?', 'Arshath'), false)
 })
 
 test('structured errors are extracted safely and never become [object Object]', () => {

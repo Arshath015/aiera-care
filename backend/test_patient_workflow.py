@@ -509,6 +509,50 @@ class PatientWorkflowTests(unittest.TestCase):
             self.assertFalse(saved_state["pending_verification"])
             self.assertNotIn("identity_verification_pending", saved_state)
 
+    def test_pending_verification_accepts_name_after_fillers_and_preserves_the_full_question(self):
+        import main
+
+        with SessionLocal() as session:
+            session.get(Patient, self.patient_id).name = "Arshath"
+            session.commit()
+        verified = self.client.post(
+            "/api/patient/verify",
+            json={"patient_identifier": self.patient_id, "consent": True},
+        )
+        conversation_id = verified.json()["conversation_id"]
+        with SessionLocal() as session:
+            conversation = session.get(Conversation, conversation_id)
+            conversation.state_json = json.dumps({"pending_verification": True})
+            session.commit()
+
+        transcript = (
+            "oh my god this is Arshath actually I wanted to check my last op e prescription "
+            "how many days am I supposed to take the tablet and apply the lotion?"
+        )
+        graph_result = {
+            "reply": "Your doctor prescribed the medicine for the recorded duration.",
+            "intent": "prescription_list",
+            "records": [],
+            "sources": [],
+            "provider": "Groq",
+            "escalation_offer": None,
+        }
+        with patch("main.run_patient_voice_graph", return_value=graph_result) as graph:
+            response = self.client.post(
+                "/api/patient/voice/session",
+                headers={"Authorization": f"Bearer {verified.json()['token']}"},
+                json={"consent": True, "conversation_id": conversation_id, "text": transcript},
+            )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["intent"], "prescription_list")
+        graph.assert_called_once()
+        self.assertEqual(graph.call_args.args[0], transcript)
+        self.assertEqual(graph.call_args.kwargs["verification_status"], "verified")
+        with SessionLocal() as session:
+            saved_state = json.loads(session.get(Conversation, conversation_id).state_json)
+        self.assertFalse(saved_state["pending_verification"])
+
     def test_audio_check_returns_warm_confirmation_without_capability_menu(self):
         import main
 

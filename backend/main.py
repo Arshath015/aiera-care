@@ -3769,7 +3769,7 @@ def extract_patient_name_claim(value: str) -> Optional[str]:
     if match is None:
         return None
     claim = re.split(
-        r"\b(?:and|but|my|the|please|i|i am|i['’]m|i have|i['’]ve|i need|i want|i feel|who|from|with|calling|speaking)\b",
+        r"\b(?:actually|and|but|my|the|please|i|i am|i['’]m|i have|i['’]ve|i need|i want|i feel|who|from|with|calling|speaking)\b",
         match.group(1),
         maxsplit=1,
         flags=re.IGNORECASE,
@@ -3794,6 +3794,27 @@ def patient_name_matches_claim(claim: Optional[str], patient_name: str) -> bool:
     return normalized_claim == normalized_patient or (
         len(claim_words) <= len(patient_words)
         and claim_words == patient_words[:len(claim_words)]
+    )
+
+
+def is_identity_denial(value: str, patient_name: str) -> bool:
+    normalized = re.sub(r"[^a-z0-9]+", " ", value.casefold()).strip()
+    normalized_name = re.sub(r"[^a-z0-9]+", " ", patient_name.casefold()).strip()
+    name_words = normalized_name.split()
+    return any(
+        re.search(rf"\b(?:not|never)\s+{re.escape(' '.join(name_words[:length]))}\b", normalized)
+        for length in range(1, len(name_words) + 1)
+    )
+
+
+def has_patient_identity_confirmation(value: str, patient_name: str) -> bool:
+    if not patient_name or is_identity_denial(value, patient_name):
+        return False
+    normalized = f" {re.sub(r'[^a-z0-9]+', ' ', value.casefold()).strip()} "
+    name_words = re.sub(r"[^a-z0-9]+", " ", patient_name.casefold()).strip().split()
+    return any(
+        f" {' '.join(name_words[:length])} " in normalized
+        for length in range(1, len(name_words) + 1)
     )
 
 
@@ -3890,7 +3911,10 @@ def process_voice_request(
                     f"Am I speaking with {patient.name} right now?"
                 )
                 return local_reply(reply, "identity_verification")
-            if patient_name_matches_claim(name_claim, patient.name) or is_identity_affirmative(body.text):
+            name_confirmed = has_patient_identity_confirmation(body.text, patient.name)
+            if name_confirmed or (
+                not is_identity_denial(body.text, patient.name) and is_identity_affirmative(body.text)
+            ):
                 state["pending_verification"] = False
                 state.pop("identity_verification_pending", None)
         elif name_mismatch:
