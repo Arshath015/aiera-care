@@ -24,7 +24,7 @@ AIERA Care is a local, end-to-end prototype for a hospital-connected, voice-firs
 - `frontend/`: React, TypeScript, Vite and Lucide
 - `backend/main.py`: FastAPI application, SQLAlchemy models, demo staff accounts, patient registration and orchestrated voice workflow
 - `backend/aiera.db`: Local SQLite database
-- SQLAlchemy is used with a PostgreSQL-compatible model shape; set `DATABASE_URL` to a PostgreSQL URL for a deployment database
+- SQLAlchemy is used with a PostgreSQL-compatible model shape; set `DATABASE_URL` to a shared PostgreSQL URL when deployed processes/projects need shared state
 
 This prototype uses user-entered hospital data and simulated voice-call workflows. It is not a real telephony or clinical system.
 
@@ -66,7 +66,7 @@ Both use the same backend on dedicated port `8017`.
 
 The backend loads `backend/.env` on startup. Copy `backend/.env.example` to that private filename and populate only newly issued Groq credentials as consecutively numbered `GROQ_API_KEY_1`, `GROQ_API_KEY_2`, and so on. The provider discovers all numbered keys; there is no fixed upper limit. Do not paste credentials into chat or commit `.env` files. Restart the backend after changes.
 
-The default chat model is `openai/gpt-oss-120b`; it is checked against Groq's account-specific models endpoint and uses low reasoning effort with JSON mode for consultation extraction. The provider sends chat requests to `https://api.groq.com/openai/v1/chat/completions`, rotates keys after rate-limit, invalid-key, and model-access errors, and cools down rate-limited keys using Groq's `Retry-After` header when available. Upstream rejection logs include status, model, endpoint, error type/code/message, request ID, and key slot only; request contents and credentials are not logged. `/api/voice/provider` reports provider availability without revealing secrets. Without configured keys, the voice demo still responds from authorized records using a local deterministic fallback.
+The default chat model is `openai/gpt-oss-120b`; it uses low reasoning effort with JSON mode for consultation extraction. `GROQ_MODEL` is always tried first, followed by the comma-separated `GROQ_FALLBACK_MODELS` list. When that setting is absent, the provider uses `llama-3.3-70b-versatile`, `openai/gpt-oss-120b`, `qwen/qwen3-32b`, and `llama-3.1-8b-instant`, with duplicates removed. Authorization and organization failures quarantine only the corresponding numbered key slot for 24 hours. Key-name quarantine and rate-limit cooldown state is stored in additive tables in `DATABASE_URL`. SQLAlchemy creates missing tables automatically on the first Groq completion request (`metadata.create_all` with its existence check); no manual SQL migration is required. To share state across live projects, configure them to use the same `DATABASE_URL`. Cached state is used during temporary database outages after a successful load, and the provider fails closed if it cannot load state on first use. Rate-limit cooldowns use the response reset headers when available. Rejection logs include status, model, and the configured key environment-variable name only; provider error bodies, request contents, and credentials are not logged. An optional non-secret `GROQ_ORG_BUCKET_<number>` value groups cooldowns for keys sharing an organization. `/api/voice/provider` reports provider availability without revealing secrets. Without configured keys, the voice demo still responds from authorized records using a local deterministic fallback.
 
 When Groq is enabled, patient voice requests send the utterance, bounded recent conversation history, approved record excerpts, and trusted-reference excerpts to the model; patient identifiers are not included. Use only synthetic demo data unless your organization has approved the required privacy, consent, and vendor arrangements. Emergency triage and clinical-escalation rules run locally before any model call.
 
@@ -109,6 +109,8 @@ Patient calls are created only after the ID-and-name check. Name matching uses t
 - `AIERA_SECRET`: JWT signing secret; change before deployment
 - `GROQ_API_KEY_<number>`: optional Groq API keys, dynamically discovered and read from `backend/.env`
 - `GROQ_MODEL`: optional Groq chat model override
+- `GROQ_FALLBACK_MODELS`: optional comma-separated ordered model fallback list (the primary model remains first)
+- `GROQ_ORG_BUCKET_<number>`: optional non-secret organization grouping for shared rate-limit cooldowns
 
 Copy `backend/.env.example` to `backend/.env` and add keys there. The private file is ignored by Git. Never put API keys in the frontend environment.
 
