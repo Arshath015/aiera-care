@@ -5261,13 +5261,38 @@ async def patient_voice_session_stream(
 
     def process_stream_turn():
         with SessionLocal() as stream_session:
-            return process_voice_request(
+            result = process_voice_request(
                 staff_request,
                 stream_session,
                 {"name": patient_user["name"], "role": "patient"},
                 stream_token,
                 cancellation_token,
             )
+        ticket_result = result.get("ticket")
+        if ticket_result:
+            ticket_id = ticket_result.get("id")
+            if not ticket_id:
+                raise RuntimeError("Voice escalation result did not include a ticket ID")
+            with SessionLocal() as verification_session:
+                persisted_ticket = verification_session.get(Ticket, ticket_id)
+                if (
+                    not persisted_ticket
+                    or persisted_ticket.source != "PHONE CALL"
+                    or not persisted_ticket.question
+                    or not persisted_ticket.priority
+                    or persisted_ticket.archived_at is not None
+                    or persisted_ticket.deleted_at is not None
+                ):
+                    raise RuntimeError("Voice escalation ticket was not durably persisted")
+                result["ticket"] = ticket_payload(persisted_ticket, verification_session)
+                logger.info(
+                    "patient_voice_ticket_persisted id=%s source=%s status=%s priority=%s",
+                    persisted_ticket.id,
+                    persisted_ticket.source,
+                    persisted_ticket.status,
+                    persisted_ticket.priority,
+                )
+        return result
 
     async def stream_events():
         work = asyncio.create_task(asyncio.to_thread(process_stream_turn))

@@ -467,15 +467,21 @@ class PatientWorkflowTests(unittest.TestCase):
 
         offered = stream_turn("My leg is bleeding.")
         self.assertEqual(offered["escalation_offer"]["priority"], "High")
-        confirmed = stream_turn("Yes, please let my doctor know")
+        confirmed = stream_turn("Oh yes, go ahead")
         ticket = confirmed["ticket"]
         self.assertIsNone(ticket["consultation_id"])
+        self.assertEqual(ticket["source"], "PHONE CALL")
+        self.assertEqual(ticket["status"], "Open")
+        self.assertEqual(ticket["priority"], "High")
+        self.assertEqual(ticket["question"], "My leg is bleeding.")
 
         with SessionLocal() as fresh_session:
             persisted_ticket = fresh_session.get(Ticket, ticket["id"])
             self.assertIsNotNone(persisted_ticket)
             self.assertEqual(persisted_ticket.source, "PHONE CALL")
             self.assertEqual(persisted_ticket.status, "Open")
+            self.assertEqual(persisted_ticket.priority, "High")
+            self.assertEqual(persisted_ticket.question, "My leg is bleeding.")
 
         with self.assertLogs("main", level="INFO") as captured_logs:
             listed = self.client.get(
@@ -493,6 +499,13 @@ class PatientWorkflowTests(unittest.TestCase):
         self.assertIn("PHONE CALL", log_output)
         self.assertNotIn(self.patient_id, log_output)
         self.assertNotIn("My leg is bleeding.", log_output)
+        diagnostic = next(line for line in captured_logs.output if "hospital_tickets_list" in line)
+        self.assertIn(f"returned_count={len(listed.json())}", diagnostic)
+        logged_tickets = json.loads(diagnostic.split(" tickets=", 1)[1])
+        self.assertEqual(
+            logged_tickets,
+            [{"id": row["id"], "source": row["source"]} for row in listed.json()],
+        )
 
     def test_new_symptom_reply_summarizes_prior_visit_without_chart_dump(self):
         raw_visit_note = (
