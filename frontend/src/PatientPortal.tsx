@@ -6,8 +6,10 @@ import {
 } from 'lucide-react'
 import { api, API } from './api'
 import {
-  classifyEscalationResponse, isNearBottom, isNewQuestionDuringEscalation, isReadResponseRequest, isTopicChangeIntro,
-  isTypingTarget, normalizeSpeech, pickVariant, pushToTalkKeyDown, pushToTalkKeyUp, shouldAutoScroll, splitConfirmation, splitForSpeech,
+  classifyEscalationResponse, formatErrorMessage, hasExplicitPatientNameClaim, hasIdentityConfirmationSignal, isNearBottom,
+  isNewQuestionDuringEscalation, isReadResponseRequest, isTopicChangeIntro, isTypingTarget, normalizeSpeech,
+  pickVariant, prefetchInOrder, pushToTalkKeyDown, pushToTalkKeyUp, shouldAutoScroll, splitConfirmation,
+  splitForSpeech, SPEECH_MAX_IN_FLIGHT, withDoctorOffer,
 } from './voiceLogic.ts'
 import { isCallbackClosing } from './callbackLogic.ts'
 import './PatientPortal.css'
@@ -189,6 +191,7 @@ export default function PatientPortal({ callback }: { callback?: CallbackSession
   const stuckToBottomRef = useRef(true)
   const messageCountRef = useRef(0)
   const responseDecisionRef = useRef<{ open: boolean; clarified: boolean }>({ open: false, clarified: false })
+  const identityCheckPendingRef = useRef(false)
   const audioContextRef = useRef<AudioContext | null>(null)
   const speechPlaybackResolveRef = useRef<(() => void) | null>(null)
   const speechPlaybackIdRef = useRef(0)
@@ -297,6 +300,7 @@ export default function PatientPortal({ callback }: { callback?: CallbackSession
     const playbackId = ++speechPlaybackIdRef.current
     const speechTraceId = traceId || `${callTraceIdRef.current}-tts-${++turnSequenceRef.current}`
     const ttsStartedAt = performance.now()
+    const controller = new AbortController()
     try {
       if (purpose === 'greeting') {
         voiceTrace('greeting-synthesis-requested', speechTraceId, {
@@ -314,7 +318,6 @@ export default function PatientPortal({ callback }: { callback?: CallbackSession
         textLength: value.length,
         chunks: chunks.length,
       })
-      const controller = new AbortController()
       ttsRequestRef.current = controller
       const context = getAudioContext()
       if (!context) throw new Error('Web Audio playback is unavailable')
@@ -357,16 +360,9 @@ export default function PatientPortal({ callback }: { callback?: CallbackSession
         if (playbackId !== speechPlaybackIdRef.current) return null
         return context.decodeAudioData(audioBytes)
       }
-      let pending: Promise<AudioBuffer | null> = fetchChunk(chunks[0], 0)
-      pending.catch(() => undefined)
-      for (let index = 0; index < chunks.length; index += 1) {
-        const audioBuffer = await pending
+      let index = 0
+      for await (const audioBuffer of prefetchInOrder(chunks, fetchChunk, SPEECH_MAX_IN_FLIGHT)) {
         if (!audioBuffer || playbackId !== speechPlaybackIdRef.current) return
-        // Start generating the next chunk while this one plays.
-        if (index + 1 < chunks.length) {
-          pending = fetchChunk(chunks[index + 1], index + 1)
-          pending.catch(() => undefined)
-        }
         if (context.state === 'suspended') await context.resume()
         const source = context.createBufferSource()
         const gain = context.createGain()
@@ -397,12 +393,16 @@ export default function PatientPortal({ callback }: { callback?: CallbackSession
             })
           }
         })
+        index += 1
       }
     } catch (reason) {
       if (reason instanceof DOMException && reason.name === 'AbortError') return
       if (playbackId !== speechPlaybackIdRef.current) return
+      controller.abort()
       console.error('Kokoro voice unavailable', reason)
       setNotice('Voice playback is unavailable. The answer is shown on screen.')
+    } finally {
+      if (ttsRequestRef.current === controller) ttsRequestRef.current = null
     }
   }
 
@@ -611,7 +611,7 @@ export default function PatientPortal({ callback }: { callback?: CallbackSession
       const denied = reason instanceof DOMException && (reason.name === 'NotAllowedError' || reason.name === 'SecurityError')
       setError(denied
         ? 'Microphone access is blocked. Allow the microphone for this site in the browser, then hold the Spacebar again.'
-        : reason instanceof Error ? reason.message : 'The microphone could not be started.')
+        : formatErrorMessage(reason, 'The microphone could not be started.'))
       if (isCallState('recording')) transition('ready')
     }
   }
@@ -719,7 +719,7 @@ export default function PatientPortal({ callback }: { callback?: CallbackSession
       })
       if (!response.ok) {
         const body = await response.json().catch(() => ({}))
-        const detail = typeof body.detail === 'string' ? body.detail : ''
+        const detail = formatErrorMessage(body, '')
         voiceTrace('transcription-failed', turnId, { status: response.status, elapsedMs: Math.round(performance.now() - requestedAt) })
         if (generation !== callGenerationRef.current || isCallState('ended')) return
         if (response.status === 422 || response.status === 400) {
@@ -743,11 +743,22 @@ export default function PatientPortal({ callback }: { callback?: CallbackSession
         transition('ready')
         return
       }
+      const resolvesPendingIdentity = identityCheckPendingRef.current
+        && (hasIdentityConfirmationSignal(text, patient?.name ?? '') || hasExplicitPatientNameClaim(text))
+      if (result.low_confidence === true && !resolvesPendingIdentity) {
+        identityCheckPendingRef.current = true
+        const prompt = patient?.name
+          ? `Sorry, I may have misheard you. Am I speaking with ${patient.name} right now? Please say yes if that's correct.`
+          : 'Sorry, I may have misheard you. Please repeat your name clearly before continuing.'
+        appendMessage('Aiera Care', prompt)
+        await speakAndReady(prompt, turnId)
+        return
+      }
       await handlePatientUtterance(text, turnId)
     } catch (reason) {
       if (reason instanceof DOMException && reason.name === 'AbortError') return
       if (generation !== callGenerationRef.current || isCallState('ended')) return
-      setError(reason instanceof Error ? reason.message : 'Speech recognition could not be reached. Please try again.')
+      setError(formatErrorMessage(reason, 'Speech recognition could not be reached. Please try again.'))
       if (isCallState('transcribing')) transition('ready')
     } finally {
       if (transcribeAbortRef.current === controller) transcribeAbortRef.current = null
@@ -758,6 +769,20 @@ export default function PatientPortal({ callback }: { callback?: CallbackSession
 
   const handlePatientUtterance = async (spoken: string, traceId: string) => {
     const normalized = normalizeSpeech(spoken)
+    if (identityCheckPendingRef.current) {
+      const verifiedName = patient?.name ?? ''
+      const confirmed = hasIdentityConfirmationSignal(spoken, verifiedName)
+      if (!confirmed && !hasExplicitPatientNameClaim(spoken)) {
+        appendMessage('You', spoken)
+        const prompt = verifiedName
+          ? `For your privacy, I can't discuss personal information until you confirm that you're ${verifiedName}. Please say yes if that's correct.`
+          : 'For your privacy, please repeat your name clearly before continuing.'
+        appendMessage('Aiera Care', prompt)
+        await speakAndReady(prompt, traceId)
+        return
+      }
+      identityCheckPendingRef.current = false
+    }
     const now = Date.now()
     if (normalized === lastSubmittedRef.current.text && now - lastSubmittedRef.current.time < 4000) {
       voiceTrace('duplicate-utterance-ignored', traceId, { words: normalized.split(' ').length })
@@ -855,7 +880,7 @@ export default function PatientPortal({ callback }: { callback?: CallbackSession
       await speakAndReady(`${delivered.spoken_text} ${delivered.closing}`, traceId)
     } catch (reason) {
       callbackConsentRef.current = 'parked'
-      setError(reason instanceof Error ? reason.message : 'The doctor response could not be loaded.')
+      setError(formatErrorMessage(reason, 'The doctor response could not be loaded.'))
       if (isCallState('processing')) transition('ready')
     }
   }
@@ -912,7 +937,7 @@ export default function PatientPortal({ callback }: { callback?: CallbackSession
         spokenParts.push(`${intro} ${delivered.response}`)
         pendingResponsesRef.current = pendingResponsesRef.current.filter(entry => entry.ticket_id !== item.ticket_id)
       } catch (reason) {
-        setError(reason instanceof Error ? reason.message : 'The doctor response could not be loaded.')
+        setError(formatErrorMessage(reason, 'The doctor response could not be loaded.'))
       }
     }
     setAwaitingDecision(Boolean(pendingConcernRef.current))
@@ -995,7 +1020,7 @@ export default function PatientPortal({ callback }: { callback?: CallbackSession
       })
       if (!response.ok) {
         const body = await response.json().catch(() => ({}))
-        throw new Error(body.detail || `The call request failed (${response.status}).`)
+        throw new Error(formatErrorMessage(body, `The call request failed (${response.status}).`))
       }
       if (!response.body) throw new Error('The browser could not receive the call response.')
       const reader = response.body.getReader()
@@ -1009,7 +1034,7 @@ export default function PatientPortal({ callback }: { callback?: CallbackSession
         if (event.type === 'token') setStreamedReply(previous => previous + event.text)
         if (event.type === 'reset') setStreamedReply('')
         if (event.type === 'result') streamedResult = event.result
-        if (event.type === 'error') throw new Error(event.message)
+        if (event.type === 'error') throw new Error(formatErrorMessage(event.message, 'The call response stream failed.'))
       }
       try {
         while (true) {
@@ -1036,7 +1061,7 @@ export default function PatientPortal({ callback }: { callback?: CallbackSession
         setFailedQuestion(question)
         setError(controller.signal.aborted
           ? 'The response timed out. Your question is saved; tap Try again.'
-          : reason instanceof Error ? reason.message : 'The call request could not be completed. Please try again.')
+          : formatErrorMessage(reason, 'The call request could not be completed. Please try again.'))
         if (isCallState('processing')) transition('ready')
       }
       return
@@ -1048,9 +1073,8 @@ export default function PatientPortal({ callback }: { callback?: CallbackSession
     }
     if (generation !== callGenerationRef.current || isCallState('ended')) return
     conversationIdRef.current = result.conversation_id
-    const answer: string = result.escalation_offer
-      ? `${result.reply} Would you like me to ask your doctor about this?`
-      : result.reply
+    identityCheckPendingRef.current = result.intent === 'identity_verification'
+    const answer: string = result.escalation_offer ? withDoctorOffer(result.reply) : result.reply
     const reply = prefix ? `${prefix} ${answer}` : answer
     appendMessage('Aiera Care', reply, result.sources)
     if (result.ticket) {
@@ -1111,7 +1135,7 @@ export default function PatientPortal({ callback }: { callback?: CallbackSession
     } catch (reason) {
       if (controller.signal.aborted || generation !== callGenerationRef.current || isCallState('ended')) return
       requestLockRef.current = false
-      setError(reason instanceof Error ? reason.message : 'The care-team request could not be sent. Please try again.')
+      setError(formatErrorMessage(reason, 'The care-team request could not be sent. Please try again.'))
       const prompt = 'I could not send that request just now. Say yes to try again, or ask something else.'
       appendMessage('Aiera Care', prompt)
       await speakAndReady(prompt, traceId)
@@ -1140,7 +1164,7 @@ export default function PatientPortal({ callback }: { callback?: CallbackSession
         }),
       })
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'I could not record your choice. No doctor request was sent.')
+      setError(formatErrorMessage(reason, 'I could not record your choice. No doctor request was sent.'))
       prompt = "I couldn't record that, but nothing was sent to your doctor. What else can I help with?"
     } finally {
       pendingConcernRef.current = null
@@ -1208,6 +1232,7 @@ export default function PatientPortal({ callback }: { callback?: CallbackSession
       }
       if (!isCallState('verifying_patient')) return
       idFailuresRef.current = 0
+      identityCheckPendingRef.current = false
       patientTokenRef.current = result.token
       conversationIdRef.current = result.conversation_id
       setPatient(result.patient)
@@ -1254,7 +1279,7 @@ export default function PatientPortal({ callback }: { callback?: CallbackSession
         errorType: reason instanceof Error ? reason.name : 'unknown',
       })
       if (isCallState('ended')) return
-      setError(reason instanceof Error ? reason.message : 'We could not verify that ID. Check it and try again.')
+      setError(formatErrorMessage(reason, 'We could not verify that ID. Check it and try again.'))
       transition('awaiting_patient_id')
       // Spoken, so the whole verification stays a voice conversation.
       idFailuresRef.current += 1
@@ -1316,6 +1341,7 @@ export default function PatientPortal({ callback }: { callback?: CallbackSession
   const endCall = () => {
     holdingSpaceRef.current = false
     if (callStateRef.current === 'idle' || callStateRef.current === 'ended') return
+    identityCheckPendingRef.current = false
     const token = patientTokenRef.current
     const conversation = conversationIdRef.current
     const duration = secondsRef.current
@@ -1345,14 +1371,24 @@ export default function PatientPortal({ callback }: { callback?: CallbackSession
         method: 'POST',
         body: JSON.stringify({ duration_seconds: duration }),
       }).catch(reason => {
-        setError(reason instanceof Error ? `Call ended, but its final status could not be saved: ${reason.message}` : 'Call ended, but its final status could not be saved.')
+        setError(formatErrorMessage(
+          reason instanceof Error
+            ? `Call ended, but its final status could not be saved: ${reason.message}`
+            : reason,
+          'Call ended, but its final status could not be saved.',
+        ))
       })
     } else if (token && conversation) {
       void api('/patient/voice/end', token, {
         method: 'POST',
         body: JSON.stringify({ conversation_id: conversation, duration_seconds: duration }),
       }).catch(reason => {
-        setError(reason instanceof Error ? `Call ended, but its final status could not be saved: ${reason.message}` : 'Call ended, but its final status could not be saved.')
+        setError(formatErrorMessage(
+          reason instanceof Error
+            ? `Call ended, but its final status could not be saved: ${reason.message}`
+            : reason,
+          'Call ended, but its final status could not be saved.',
+        ))
       })
     }
   }
@@ -1360,6 +1396,7 @@ export default function PatientPortal({ callback }: { callback?: CallbackSession
   const resetCall = () => {
     holdingSpaceRef.current = false
     if (callStateRef.current !== 'ended') return
+    identityCheckPendingRef.current = false
     callStateRef.current = 'idle'
     setCallState('idle')
     patientTokenRef.current = ''
@@ -1393,6 +1430,7 @@ export default function PatientPortal({ callback }: { callback?: CallbackSession
     if (callStateRef.current !== 'idle' || !consent) return
     consentRef.current = true
     callGenerationRef.current += 1
+    identityCheckPendingRef.current = false
     const generation = callGenerationRef.current
     callTraceIdRef.current = `${generation}-call`
     callStartedAtRef.current = performance.now()

@@ -156,11 +156,85 @@ class ResponseStyleTest(unittest.TestCase):
         import inspect
         import main
         source = inspect.getsource(main.generate_patient_voice_answer)
+        self.assertIn("VOICE_RESPONSE_STYLE", source)
+        source += main.VOICE_RESPONSE_STYLE
         for rule in (
-            "answer only that", "one or two short", "Do not repeat the question", "explain how a medicine works",
+            "answer only that", "two or three short spoken", "45 words maximum", "AUTHENTICATED_PATIENT_NAME",
+            "Summarize records in plain language", "not a field-by-field reading", "summarize it faithfully", "the note verbatim",
+            "Do not repeat the question", "explain how a medicine works",
             "general advice", "Never add steps", "ASK_CARE_TEAM_MARKER", "one short clarifying question",
+            "front desk rather than listing capabilities", "standalone 'Hello.'",
         ):
             self.assertIn(rule, source)
+
+    def test_explicit_name_claims_are_detected_without_mistaking_symptoms_for_names(self):
+        import main
+
+        self.assertEqual(main.extract_patient_name_claim("I'm Alderman"), "Alderman")
+        self.assertEqual(main.extract_patient_name_claim("My name is Asha Farwyz."), "Asha Farwyz")
+        self.assertEqual(
+            main.extract_patient_name_claim("yes this is Asha Farwyz my leg is bleeding"),
+            "Asha Farwyz",
+        )
+        self.assertIsNone(main.extract_patient_name_claim("I'm also bleeding in my right leg"))
+        self.assertTrue(main.patient_name_matches_claim("Asha", "Asha Farwyz"))
+        self.assertFalse(main.patient_name_matches_claim("Alderman", "Asha Farwyz"))
+
+    def test_audio_checks_and_garbled_greetings_use_a_warm_front_desk_reply(self):
+        import main
+
+        self.assertEqual(
+            main.patient_voice_front_desk_reply("Am I audible?", "Asha Farwyz"),
+            "Yes, I can hear you clearly, Asha Farwyz. How can I help you today?",
+        )
+        self.assertEqual(
+            main.patient_voice_front_desk_reply("oh hello how may audible", "Asha Farwyz"),
+            "Yes, I can hear you clearly, Asha Farwyz. How can I help you today?",
+        )
+        self.assertEqual(
+            main.patient_voice_front_desk_reply("Hello", "Asha Farwyz"),
+            "Hello, Asha Farwyz, how can I help you today?",
+        )
+        self.assertIsNone(
+            main.patient_voice_front_desk_reply("Can you hear me? My leg is bleeding", "Asha Farwyz")
+        )
+
+    def test_whisper_receives_hotwords_and_reports_low_segment_confidence(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import main
+
+        class FakeWhisper:
+            def transcribe(self, _path, **options):
+                self.options = options
+                return [SimpleNamespace(text=" I may have misheard.", avg_logprob=-1.2, no_speech_prob=0.1)], SimpleNamespace(language="en")
+
+        whisper = FakeWhisper()
+        hotwords = "Asha Farwyz audible hearing me doctor bleeding itching"
+        with patch("main.get_whisper", return_value=whisper):
+            transcript = main.transcribe_audio_file("audio.wav", False, hotwords=hotwords)
+
+        self.assertEqual(transcript, ("I may have misheard.", "en", [], True))
+        self.assertEqual(whisper.options["hotwords"], hotwords)
+        self.assertIsNone(whisper.options["initial_prompt"])
+
+    def test_unavailable_llm_does_not_read_a_clinical_note_verbatim(self):
+        from unittest.mock import patch
+        import main
+
+        raw_note = "VERBATIM CLINICAL NOTE SHOULD NEVER BE SPOKEN"
+        with patch("main.groq_keys.complete", side_effect=main.GroqUnavailable("offline")):
+            reply, provider = main.generate_patient_voice_answer(
+                "What does my visit note say?",
+                [{"type": "Visit Note", "details": raw_note}],
+                [],
+                "English",
+                patient_name="Asha",
+            )
+
+        self.assertEqual(provider, "Grounded local response")
+        self.assertNotIn(raw_note, reply)
+        self.assertLessEqual(len(reply.split()), 45)
 
 
 if __name__ == "__main__":

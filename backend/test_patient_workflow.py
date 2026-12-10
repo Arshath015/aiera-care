@@ -236,6 +236,102 @@ class PatientWorkflowTests(unittest.TestCase):
         self.assertEqual(staff_tickets.status_code, 200, staff_tickets.text)
         self.assertIn(ticket["id"], {row["id"] for row in staff_tickets.json()})
 
+    def test_natural_high_priority_confirmation_uses_saved_conversation_offer(self):
+        verified = self.client.post(
+            "/api/patient/verify",
+            json={"patient_identifier": self.patient_id, "consent": True},
+        )
+        headers = {"Authorization": f"Bearer {verified.json()['token']}"}
+        question = (
+            "My leg is bleeding and itching badly, and the swelling has gotten worse over the last few days. "
+            "It is also painful to walk, the redness is spreading, and I'm worried because it keeps getting worse "
+            "despite resting."
+        )
+        offer_response = self.client.post(
+            "/api/patient/voice/session",
+            headers=headers,
+            json={
+                "text": question,
+                "consent": True,
+                "conversation_id": verified.json()["conversation_id"],
+            },
+        )
+        self.assertEqual(offer_response.status_code, 200, offer_response.text)
+        offer = offer_response.json()["escalation_offer"]
+        self.assertEqual(offer["priority"], "High")
+        self.assertLessEqual(len(offer["reason"]), 200)
+
+        with SessionLocal() as session:
+            conversation = session.get(Conversation, verified.json()["conversation_id"])
+            state = json.loads(conversation.state_json)
+            self.assertEqual(state["pending_action"], "confirm_high_priority_escalation")
+            self.assertEqual(state["last_discussed_symptom"], question)
+            self.assertEqual(state["verified_patient_name"], "Workflow Test Patient")
+
+        confirmation = self.client.post(
+            "/api/patient/voice/escalations",
+            headers=headers,
+            json={
+                "conversation_id": verified.json()["conversation_id"],
+                "question": question,
+                "confirmation_text": "Yes, please let my doctor know",
+                "reason": "stale client reason",
+                "priority": "Medium",
+                "department": "Stale department",
+                "consultation_id": None,
+            },
+        )
+        self.assertEqual(confirmation.status_code, 200, confirmation.text)
+        ticket = confirmation.json()["ticket"]
+        self.assertTrue(confirmation.json()["created"])
+        self.assertEqual(ticket["patient_id"], self.patient_id)
+        self.assertEqual(ticket["priority"], "High")
+        self.assertEqual(ticket["department"], "OP Clinical Team")
+        with SessionLocal() as session:
+            saved_ticket = session.get(Ticket, ticket["id"])
+            self.assertIn(question, saved_ticket.ai_summary)
+            conversation = session.get(Conversation, verified.json()["conversation_id"])
+            saved_state = json.loads(conversation.state_json)
+            self.assertNotIn("pending_action", saved_state)
+            self.assertEqual(saved_state["last_discussed_symptom"], question)
+            self.assertEqual(saved_state["verified_patient_name"], "Workflow Test Patient")
+
+    def test_new_symptom_reply_summarizes_prior_visit_without_chart_dump(self):
+        raw_visit_note = (
+            "itching and redness on the right leg for 5 days; mild skin irritation on the right foot and leg"
+        )
+        with SessionLocal() as session:
+            session.add(Visit(
+                patient_id=self.patient_id,
+                op_id=self.op_id,
+                date="2026-11-28",
+                department="General Medicine",
+                doctor="Dr Test",
+                reason=raw_visit_note,
+                diagnosis="Mild skin irritation",
+            ))
+            session.commit()
+
+        verified = self.client.post(
+            "/api/patient/verify",
+            json={"patient_identifier": self.patient_id, "consent": True},
+        )
+        response = self.client.post(
+            "/api/patient/voice/session",
+            headers={"Authorization": f"Bearer {verified.json()['token']}"},
+            json={
+                "text": "My leg is bleeding now and the itching is worse.",
+                "consent": True,
+                "conversation_id": verified.json()["conversation_id"],
+            },
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        reply = response.json()["reply"].casefold()
+        self.assertIn("itching and redness on right leg", reply)
+        self.assertNotIn(raw_visit_note.casefold(), reply)
+        self.assertNotIn("mild skin irritation", reply)
+        self.assertLessEqual(len(reply.split()), 45)
+
     def test_patient_voice_tts_generates_wav_with_kokoro_sarah_voice(self):
         verified = self.client.post(
             "/api/patient/verify",
@@ -280,6 +376,136 @@ class PatientWorkflowTests(unittest.TestCase):
         self.assertEqual(engine.assertion_voice, "af_sarah")
         self.assertEqual(engine.assertion_speed, 0.95)
         self.assertEqual(engine.assertion_lang, "en-us")
+
+    def test_patient_transcription_passes_context_hotwords_and_adds_confidence_flag(self):
+        verified = self.client.post(
+            "/api/patient/verify",
+            json={"patient_identifier": self.patient_id, "consent": True},
+        )
+        headers = {"Authorization": f"Bearer {verified.json()['token']}"}
+        captured = {}
+
+        def fake_transcribe(_path, _consultation, _hint_prompt="", hotwords=None):
+            captured["hotwords"] = hotwords
+            return "Can you hear me?", "en", ["hear"], True
+
+        def copy_audio(source, destination):
+            Path(destination).write_bytes(Path(source).read_bytes())
+
+        with patch("main.transcribe_audio_file", side_effect=fake_transcribe), patch(
+            "main.normalize_audio_to_wav", side_effect=copy_audio
+        ):
+            response = self.client.post(
+                "/api/patient/voice/transcribe",
+                headers=headers,
+                files={"audio": ("turn.wav", silent_wav(), "audio/wav")},
+            )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(
+            captured["hotwords"],
+            "Workflow Test Patient audible hearing me doctor bleeding itching",
+        )
+        self.assertTrue(response.json()["low_confidence"])
+        self.assertEqual(response.json()["uncertain_words"], ["hear"])
+
+    def test_combined_identity_confirmation_and_symptom_reaches_clinical_handler(self):
+        verified = self.client.post(
+            "/api/patient/verify",
+            json={"patient_identifier": self.patient_id, "consent": True},
+        )
+        headers = {"Authorization": f"Bearer {verified.json()['token']}"}
+        conversation_id = verified.json()["conversation_id"]
+        common_body = {"consent": True, "conversation_id": conversation_id}
+        with patch("main.run_patient_voice_graph", side_effect=AssertionError("identity checks must run before the graph")) as graph, patch(
+            "main.retrieve_patient_voice_records", side_effect=AssertionError("identity checks must precede record retrieval")
+        ) as retrieval:
+            mismatch = self.client.post(
+                "/api/patient/voice/session",
+                headers=headers,
+                json={**common_body, "text": "I'm Alderman, what medicine did my doctor prescribe?"},
+            )
+            self.assertEqual(mismatch.status_code, 200, mismatch.text)
+            self.assertEqual(mismatch.json()["intent"], "identity_verification")
+            self.assertIn("Workflow Test Patient", mismatch.json()["reply"])
+
+            with SessionLocal() as session:
+                conversation = session.get(Conversation, conversation_id)
+                self.assertTrue(json.loads(conversation.state_json)["pending_verification"])
+            graph.assert_not_called()
+            retrieval.assert_not_called()
+
+            with SessionLocal() as session:
+                conversation = session.get(Conversation, conversation_id)
+                conversation.state_json = json.dumps({"identity_verification_pending": True})
+                session.commit()
+
+        import main
+        combined_text = "Yes, this is Workflow Test Patient, my leg is bleeding"
+        with patch("main.run_patient_voice_graph", wraps=main.run_patient_voice_graph) as graph:
+            confirmed = self.client.post(
+                "/api/patient/voice/session",
+                headers=headers,
+                json={**common_body, "text": combined_text},
+            )
+            self.assertEqual(confirmed.status_code, 200, confirmed.text)
+            self.assertEqual(confirmed.json()["intent"], "new_symptom")
+            self.assertEqual(confirmed.json()["escalation_offer"]["priority"], "High")
+            self.assertIn("doctor", confirmed.json()["reply"].lower())
+            graph.assert_called_once()
+            self.assertEqual(graph.call_args.args[0], combined_text)
+
+        with SessionLocal() as session:
+            conversation = session.get(Conversation, conversation_id)
+            saved_state = json.loads(conversation.state_json)
+            self.assertFalse(saved_state["pending_verification"])
+            self.assertNotIn("identity_verification_pending", saved_state)
+
+    def test_audio_check_returns_warm_confirmation_without_capability_menu(self):
+        verified = self.client.post(
+            "/api/patient/verify",
+            json={"patient_identifier": self.patient_id, "consent": True},
+        )
+        headers = {"Authorization": f"Bearer {verified.json()['token']}"}
+        with patch("main.run_patient_voice_graph", side_effect=AssertionError("audio checks should not enter the graph")):
+            response = self.client.post(
+                "/api/patient/voice/session",
+                headers=headers,
+                json={
+                    "consent": True,
+                    "conversation_id": verified.json()["conversation_id"],
+                    "text": "Am I audible?",
+                },
+            )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(
+            response.json()["reply"],
+            "Yes, I can hear you clearly, Workflow Test Patient. How can I help you today?",
+        )
+        self.assertNotIn("prescription", response.json()["reply"].lower())
+        self.assertEqual(response.json()["intent"], "smalltalk")
+
+    def test_mismatched_name_and_explicit_denial_keep_identity_gate_closed(self):
+        verified = self.client.post(
+            "/api/patient/verify",
+            json={"patient_identifier": self.patient_id, "consent": True},
+        )
+        headers = {"Authorization": f"Bearer {verified.json()['token']}"}
+        common_body = {"consent": True, "conversation_id": verified.json()["conversation_id"]}
+        self.client.post(
+            "/api/patient/voice/session",
+            headers=headers,
+            json={**common_body, "text": "I'm Alderman"},
+        )
+        denied = self.client.post(
+            "/api/patient/voice/session",
+            headers=headers,
+            json={**common_body, "text": "No, I'm Alderman"},
+        )
+        self.assertEqual(denied.status_code, 200, denied.text)
+        self.assertEqual(denied.json()["intent"], "identity_verification")
+        self.assertIn("For your privacy", denied.json()["reply"])
+        self.assertNotIn("doctor prescribe", denied.json()["reply"].lower())
 
     def test_silence_and_corrupted_repetition_are_rejected_before_patient_message_creation(self):
         self.assertFalse(is_valid_patient_voice_utterance("   "))
@@ -440,6 +666,9 @@ class PatientWorkflowTests(unittest.TestCase):
             "Sure, go ahead.",
             "Please ask my doctor.",
             "Go ahead and send it.",
+            "Yes, please let my doctor know.",
+            "Kindly inform the doctor.",
+            "Go ahead and raise the high priority request.",
         ):
             with self.subTest(phrase=phrase):
                 self.assertIs(classify_patient_escalation_confirmation(phrase), True)
@@ -556,7 +785,10 @@ class PatientWorkflowTests(unittest.TestCase):
                 },
             )
         self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual(response.json()["reply"], "Yes, I can hear you. What would you like help with?")
+        self.assertEqual(
+            response.json()["reply"],
+            "Yes, I can hear you clearly, Workflow Test Patient. How can I help you today?",
+        )
         self.assertIsNone(response.json()["escalation_offer"])
 
         unrelated = self.client.post(

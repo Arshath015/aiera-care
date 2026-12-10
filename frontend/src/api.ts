@@ -1,3 +1,5 @@
+import { formatErrorMessage } from './voiceLogic.ts'
+
 // Local development talks to the API on port 8017. In Docker the build sets VITE_API_URL to an empty string, so the
 // browser calls the same origin (/api) and the web server forwards it to the backend.
 export const API = (import.meta.env.VITE_API_URL ?? 'http://127.0.0.1:8017') + '/api'
@@ -18,16 +20,16 @@ export async function api(path: string, token: string, options: RequestInit = {}
   }
   if (!res.ok) {
     const responseText = await res.text()
-    let detail = ''
+    let responseBody: unknown
     try {
-      detail = JSON.parse(responseText).detail || ''
+      responseBody = JSON.parse(responseText)
     } catch {
-      detail = ''
+      responseBody = responseText
     }
     if (res.status === 401) {
       window.dispatchEvent(new CustomEvent(SESSION_EXPIRED_EVENT, { detail: token }))
     }
-    throw new Error(detail || `Request failed (${res.status})`)
+    throw new Error(formatErrorMessage(responseBody, `Request failed (${res.status})`))
   }
   return res.json()
 }

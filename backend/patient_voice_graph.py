@@ -4,6 +4,8 @@ from typing import Any, Callable, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
+from safety_rules import assess_urgency
+
 
 class PatientVoiceState(TypedDict, total=False):
     question: str
@@ -29,11 +31,6 @@ class PatientVoiceState(TypedDict, total=False):
     generate_answer: Callable[[str, list[dict[str, Any]], list[dict[str, str]], str], str | tuple[str, str]]
 
 
-_EMERGENCY_TERMS = (
-    "chest pain", "chest pressure", "can't breathe", "cannot breathe",
-    "difficulty breathing", "severe bleeding", "unconscious", "face droop",
-    "stroke", "severe allergic reaction", "throat closing",
-)
 _MEDICATION_CHANGE_TERMS = (
     "increase my dose", "change my dose", "change dosage", "stop medicine",
     "stop medication", "skip my medication", "take extra", "double my dose",
@@ -65,6 +62,11 @@ _COMBINATION = re.compile(
     re.IGNORECASE,
 )
 ASK_CARE_TEAM_MARKER = "[[ASK_CARE_TEAM]]"
+VOICE_RESPONSE_STYLE = (
+    "Use a warm, human front-desk tone with a brief empathetic opening when appropriate. Summarize records in plain language; "
+    "never read chart text or jargon verbatim. Keep replies to two or three short spoken sentences and 45 words maximum, "
+    "preserve clear high-priority care-team guidance, and ask at most one follow-up question."
+)
 _NOT_COVERED = re.compile(
     r"\b(?:not|no|isn't|doesn't|don't|only (?:says|notes|lists|mentions|includes)|nothing|unclear|unable|cannot|can't|depends)\b|n't\b",
     re.IGNORECASE,
@@ -141,9 +143,22 @@ _WAIT_ABOUT_TICKET = re.compile(
     re.IGNORECASE,
 )
 _WHAT_NEXT = re.compile(r"\bwhat (?:happens|will happen|do i do|should i expect)\b.{0,12}\b(?:now|next|then)\b|\bwhat now\b", re.IGNORECASE)
-_CONFIRM_START = re.compile(r"^(?:yes|yeah|yep|yup|sure|okay|ok|please|go ahead|do it|absolutely|of course)\b", re.IGNORECASE)
+_CONFIRM_START = re.compile(
+    r"^(?:yes|yeah|yep|yup|sure|okay|ok|please|go ahead|do it|absolutely|of course|"
+    r"(?:kindly )?(?:inform|tell|notify) (?:my |the )?(?:doctor|care team)|"
+    r"let (?:my |the )?(?:doctor|care team) know|"
+    r"(?:raise|escalate) (?:the |a )?(?:high[- ]priority )?(?:request|concern|it|this|that))\b",
+    re.IGNORECASE,
+)
+# "Oh, yes, please" is still a yes: hesitation words before the answer are ignored.
+LEADING_FILLERS = re.compile(r"^(?:(?:oh|uh+|um+|hm+|ah|er|well|so|alright|all right)\b[\s,.!\-]*)+", re.IGNORECASE)
 _CONFIRM_WORDS = re.compile(
-    r"^(?:(?:yes|yeah|yep|yup|sure|okay|ok|absolutely|of course|please|go ahead|do it|and|also|then|"
+    r"^(?:(?:yes|yeah|yep|yup|sure|okay|ok|absolutely|of course|please|kindly|go ahead|do it|and|also|then|"
+    r"let (?:my |the )?(?:doctor|care team) know|"
+    r"(?:inform|tell|notify) (?:my |the )?(?:doctor|care team)|"
+    r"raise (?:the |a )?(?:high[- ]priority )?(?:request|concern|it|this|that)|"
+    r"raise (?:it|this|that) as (?:a )?high[- ]priority(?: request)?|"
+    r"escalate (?:the )?(?:request|concern|it|this|that)|"
     r"send(?: it| that| this| my question| my concern)?|ask(?: him| her| them| my doctor| the doctor| the care team)?|"
     r"forward(?: it| that)?|pass(?: it| that| this)? on)\b[\s,.\-]*)+",
     re.IGNORECASE,
@@ -153,9 +168,10 @@ _CONFIRM_WORDS = re.compile(
 def split_confirmation(text: str) -> tuple[bool, str]:
     """"Yes, please send, and how long will it take?" -> (True, "how long will it take?").
     A bare "Yes please" -> (True, ""). Anything not starting like a yes -> (False, text)."""
-    cleaned = re.sub(r"\s+", " ", text or "").strip()
+    original = re.sub(r"\s+", " ", text or "").strip()
+    cleaned = LEADING_FILLERS.sub("", original)
     if not _CONFIRM_START.match(cleaned):
-        return False, cleaned
+        return False, original
     matched = _CONFIRM_WORDS.match(cleaned)
     rest = cleaned[matched.end():].strip(" ,.-") if matched else ""
     # Two stray words ("yes I do") are still just an agreement; a real follow-up has more to it or is a question.
@@ -164,13 +180,6 @@ def split_confirmation(text: str) -> tuple[bool, str]:
     return True, rest
 
 
-# A new or worsening symptom the patient reports about themselves (bleeding, swelling, pus, fever ...).
-_RED_FLAG_HIGH = re.compile(
-    r"\b(?:bleed\w*|blood|pus|discharge|swell\w*|swollen|spreading|spread|blister\w*|fever\w*|faint\w*|dizz\w*|numb\w*|"
-    r"ulcer\w*|open wound|infect\w*|ooz\w*|burst)\b",
-    re.IGNORECASE,
-)
-_RED_FLAG_MEDIUM = re.compile(r"\b(?:worse|worsening|burning|more painful|spreading faster)\b", re.IGNORECASE)
 # The patient did not understand or wants it again: explain the same facts differently, never repeat the same words.
 _CONFUSED = re.compile(
     r"\b(?:i )?(?:don't|do not|didn't|did not|couldn't|could not) (?:understand|get (?:it|that)|catch (?:that|it)|follow)\b|"
@@ -178,8 +187,6 @@ _CONFUSED = re.compile(
     r"\b(?:i'm|i am|im) (?:confused|lost)\b|\b(?:that's|that is|this is) (?:confusing|not clear|unclear)\b|^(?:pardon|sorry|what|huh)\??$",
     re.IGNORECASE,
 )
-_FIRST_PERSON = re.compile(r"\b(?:i|i'm|im|i am|i've|ive|my|me)\b", re.IGNORECASE)
-_GENERAL_KNOWLEDGE = re.compile(r"\b(?:what (?:causes|is|are)|why (?:do|does)|how (?:to|do you) (?:stop|treat))\b", re.IGNORECASE)
 # "When can I come?" / "can I come now?": a request to visit, not the follow-up advice in the consultation.
 _VISIT_REQUEST = re.compile(
     r"\b(?:when|can|could|may|should|how soon)\b.{0,25}\b(?:i )?(?:come|visit|come in|drop in|see (?:the )?doctor|get (?:an )?appointment|"
@@ -309,16 +316,15 @@ _RETRIEVAL_NOTE = re.compile(r"\s*\[previously discussed prescription:[^\]]*\]\s
 
 def classify_intent(question: str, context: dict[str, Any] | None = None) -> dict[str, Any]:
     lower = re.sub(r"\s+", " ", question.casefold()).strip()
-    if any(term in lower for term in _EMERGENCY_TERMS):
+    urgency = assess_urgency(lower)
+    if urgency == "Critical":
         return {"intent": "emergency", "needs_records": False, "needs_knowledge": False, "requires_judgment": True}
     if conversational_reply(lower) is not None:
         return {"intent": "smalltalk", "needs_records": False, "needs_knowledge": False, "requires_judgment": False}
     if _CONFUSED.search(lower):
         return {"intent": "repeat_request", "needs_records": False, "needs_knowledge": False, "requires_judgment": False}
-    if (((_FIRST_PERSON.search(lower) and _RED_FLAG_HIGH.search(lower)) or _RED_FLAG_MEDIUM.search(lower))
-            and not _GENERAL_KNOWLEDGE.search(lower)):
-        severity = "High" if _RED_FLAG_HIGH.search(lower) else "Medium"
-        return {"intent": "new_symptom", "severity": severity, "needs_records": False, "needs_knowledge": False, "requires_judgment": True}
+    if urgency:
+        return {"intent": "new_symptom", "severity": urgency, "needs_records": False, "needs_knowledge": False, "requires_judgment": True}
     # Agreement ("yes, please send"), optionally with a question attached ("... and how long will it take?").
     confirmed, rest = split_confirmation(_RETRIEVAL_NOTE.sub("", lower))
     if confirmed:
@@ -459,6 +465,9 @@ def resolve_pending_clarification(pending: dict[str, Any], answer: str) -> dict[
 def _classify(state: PatientVoiceState):
     question = state.get("retrieval_question", state["question"]).strip()
     context = state.get("context")
+    # An emergency is never read as the answer to an earlier clarification question.
+    if assess_urgency(state["question"]) == "Critical":
+        return {"intent": "emergency", "needs_records": False, "needs_knowledge": False, "requires_judgment": True}
     pending = (context or {}).get("pending_clarification")
     if pending:
         # Resolve the answer against what was asked before interpreting it on its own.
@@ -529,6 +538,64 @@ def _clean(value: Any) -> str:
     return re.sub(r"\s+", " ", str(value or "")).strip()
 
 
+_VISIT_SYMPTOM_LABELS = (
+    (re.compile(r"\bitch(?:ing|y|iness)?\b", re.IGNORECASE), "itching"),
+    (re.compile(r"\bredness\b", re.IGNORECASE), "redness"),
+    (re.compile(r"\brash(?:es)?\b", re.IGNORECASE), "rash"),
+    (re.compile(r"\bswell(?:ing|ed)?\b", re.IGNORECASE), "swelling"),
+    (re.compile(r"\bbleed(?:ing)?\b", re.IGNORECASE), "bleeding"),
+    (re.compile(r"\b(?:pain|painful|ache|aching)\b", re.IGNORECASE), "pain"),
+    (re.compile(r"\bfever\b", re.IGNORECASE), "fever"),
+    (re.compile(r"\b(?:irritation|irritated)\b", re.IGNORECASE), "skin irritation"),
+    (re.compile(r"\b(?:burning|burns)\b", re.IGNORECASE), "burning"),
+    (re.compile(r"\b(?:dryness|dry skin)\b", re.IGNORECASE), "dry skin"),
+    (re.compile(r"\b(?:cough|coughing)\b", re.IGNORECASE), "cough"),
+    (re.compile(r"\bheadache\b", re.IGNORECASE), "headache"),
+)
+_VISIT_BODY_AREAS = (
+    (re.compile(r"\b(?:right |left |both )?legs?\b", re.IGNORECASE), "leg"),
+    (re.compile(r"\b(?:right |left |both )?feet?\b", re.IGNORECASE), "foot"),
+    (re.compile(r"\b(?:right |left |both )?arms?\b", re.IGNORECASE), "arm"),
+    (re.compile(r"\b(?:right |left |both )?hands?\b", re.IGNORECASE), "hand"),
+    (re.compile(r"\b(?:lower |upper )?back\b", re.IGNORECASE), "back"),
+    (re.compile(r"\bstomach\b", re.IGNORECASE), "stomach"),
+    (re.compile(r"\bchest\b", re.IGNORECASE), "chest"),
+    (re.compile(r"\bthroat\b", re.IGNORECASE), "throat"),
+    (re.compile(r"\b(?:right |left )?eyes?\b", re.IGNORECASE), "eye"),
+    (re.compile(r"\b(?:right |left )?ears?\b", re.IGNORECASE), "ear"),
+)
+
+
+def _summarize_visit_reason(value: Any) -> str | None:
+    """Reduce a chart reason to a safe, short spoken symptom label; never echo the database field."""
+    text = _clean(value).casefold()
+    if not text:
+        return None
+    symptom_matches = sorted(
+        (match.start(), label)
+        for pattern, label in _VISIT_SYMPTOM_LABELS
+        if (match := pattern.search(text))
+    )
+    if not symptom_matches:
+        return None
+    symptoms = list(dict.fromkeys(label for _, label in symptom_matches))[:2]
+    area_matches = [
+        (match.start(), match.group(0).strip())
+        for pattern, label in _VISIT_BODY_AREAS
+        if (match := pattern.search(text))
+    ]
+    area = min(area_matches, key=lambda match: match[0])[1] if area_matches else None
+    if area:
+        area = re.sub(r"\blegs?\b", "leg", area, flags=re.IGNORECASE)
+        area = re.sub(r"\bfeet\b", "foot", area, flags=re.IGNORECASE)
+        area = re.sub(r"\bhands\b", "hand", area, flags=re.IGNORECASE)
+        area = re.sub(r"\barms\b", "arm", area, flags=re.IGNORECASE)
+    if len(symptoms) > 1:
+        summary = " and ".join(symptoms)
+        return f"{summary} on {area}" if area else summary
+    return f"{area} {symptoms[0]}" if area else symptoms[0]
+
+
 def describe_prescription(record: dict[str, Any]) -> str:
     """One spoken description built only from the structured prescription fields; anything missing is named."""
     name = _clean(record.get("medication") or record.get("title")) or "a medicine"
@@ -567,9 +634,11 @@ def _new_symptom_reply(state: PatientVoiceState) -> dict[str, Any]:
     context = state.get("context") or {}
     severity = state.get("severity") or "High"
     last = context.get("last_consultation") or {}
-    basis = _clean(last.get("reason") or last.get("diagnosis"))
-    basis = re.sub(r"\s+for\s+\d+\s+\w+$", "", basis, flags=re.IGNORECASE)
-    since = f"That's new since your last visit for {basis}, so " if basis else "That's worth checking, so "
+    basis = _summarize_visit_reason(last.get("reason") or last.get("diagnosis"))
+    since = (
+        f"Since this is new compared with your last visit for {basis}, "
+        if basis else "Since this is worth checking, "
+    )
     seed = int(context.get("variant_seed", 0))
     opener = vary(["I'm sorry you're dealing with that.", "That sounds uncomfortable, and I'm sorry.", "I'm sorry to hear that."], seed)
     if severity == "High":
@@ -580,7 +649,7 @@ def _new_symptom_reply(state: PatientVoiceState) -> dict[str, Any]:
     return {
         "reply": reply,
         "escalation_offer": {
-            "reason": f"New or worsening symptom reported by the patient: {state.get('question', '')[:200]}",
+            "reason": f"New or worsening symptom reported by the patient: {state.get('question', '')}"[:200],
             "priority": severity,
             "department": "OP Clinical Team",
             "consultation_id": state.get("consultation_id"),
