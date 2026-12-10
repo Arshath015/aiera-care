@@ -244,7 +244,11 @@ _ACKNOWLEDGEMENT = re.compile(
 _CLOSING = re.compile(r"\b(?:bye|goodbye|good bye|have a (?:good|nice) day)\b")
 _THANKS = re.compile(r"\b(?:thanks|thank you|thankyou|appreciate it)\b")
 _GREETING = re.compile(r"\b(?:hello|hi|hey|good (?:morning|afternoon|evening))\b")
-_PRESENCE = re.compile(r"\b(?:can you hear me|are you there|do you hear me|is anyone there)\b")
+_PRESENCE = re.compile(
+    r"\b(?:audible|hear me|(?:can|could) you hear(?: me)?|do you hear me|are you there|is anyone there|"
+    r"sound(?:s)? (?:okay|ok|good|fine|clear)|(?:(?:the|my) )?(?:mic|microphone)(?: is)? "
+    r"(?:working|okay|ok|good|fine|on))\b"
+)
 
 
 _SMALLTALK = {
@@ -262,12 +266,14 @@ def vary(options: list[str], seed: int = 0) -> str:
     return options[int(seed) % len(options)]
 
 
-def conversational_reply(question: str, seed: int = 0) -> str | None:
+def conversational_reply(question: str, seed: int = 0, patient_name: str = "") -> str | None:
     """Short natural reply for greetings, thanks and acknowledgements; never raises a ticket. The wording varies from
     turn to turn."""
     lower = re.sub(r"[^a-z' ]+", " ", question.casefold())
     lower = re.sub(r"\s+", " ", lower).strip()
     if _PRESENCE.search(lower):
+        if patient_name.strip():
+            return f"Yes, I can hear you clearly, {patient_name.strip()}. How can I help you today?"
         return vary(_SMALLTALK["presence"], seed)
     if _CLOSING.search(lower):
         return vary(_SMALLTALK["closing"], seed)
@@ -492,7 +498,11 @@ def _classify(state: PatientVoiceState):
             classified = interpreted
     if classified["intent"] == "smalltalk":
         return {**update, **classified,
-                "reply": conversational_reply(question, int((context or {}).get("variant_seed", 0))) or "What would you like help with?"}
+                "reply": conversational_reply(
+                    question,
+                    int((context or {}).get("variant_seed", 0)),
+                    state.get("patient_name", ""),
+                ) or "What would you like help with?"}
     if classified["intent"] == "ambiguous":
         return {**update, **classified, "reply": classified.get("reply") or CLARIFY_TIMING}
     if classified["intent"] == "out_of_scope":

@@ -36,6 +36,12 @@ class ConversationalRepliesTest(unittest.TestCase):
         self.assertNotIn("hear you", conversational_reply("thank you"))
         self.assertIn("hear you", conversational_reply("can you hear me"))
 
+    def test_audio_check_with_greeting_and_trailing_words_uses_the_verified_name(self):
+        question = "Oh hello am I audible clearly?"
+        expected = "Yes, I can hear you clearly, Asha. How can I help you today?"
+        self.assertEqual(conversational_reply(question, patient_name="Asha"), expected)
+        self.assertEqual(_run(question)["reply"], expected)
+
     def test_real_questions_are_not_treated_as_smalltalk(self):
         for question in (
             "when should I see you again",
@@ -189,6 +195,18 @@ class ResponseStyleTest(unittest.TestCase):
         )
         self.assertEqual(
             main.patient_voice_front_desk_reply("oh hello how may audible", "Asha Farwyz"),
+            "Yes, I can hear you clearly, Asha Farwyz. How can I help you today?",
+        )
+        self.assertEqual(
+            main.patient_voice_front_desk_reply("Oh hello am I audible clearly?", "Asha Farwyz"),
+            "Yes, I can hear you clearly, Asha Farwyz. How can I help you today?",
+        )
+        self.assertEqual(
+            main.patient_voice_front_desk_reply("Is my mic working now?", "Asha Farwyz"),
+            "Yes, I can hear you clearly, Asha Farwyz. How can I help you today?",
+        )
+        self.assertEqual(
+            main.patient_voice_front_desk_reply("Does that sound okay now?", "Asha Farwyz"),
             "Yes, I can hear you clearly, Asha Farwyz. How can I help you today?",
         )
         self.assertEqual(

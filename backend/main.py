@@ -3797,18 +3797,31 @@ def patient_voice_front_desk_reply(value: str, patient_name: str) -> Optional[st
 
     name_words = set(re.findall(r"[a-z0-9]+", patient_name.casefold()))
     front_desk_words = {
-        "a", "am", "are", "audible", "can", "good", "hear", "hello", "hey", "hi", "how", "i", "im", "is", "may",
-        "me", "morning", "afternoon", "evening", "oh", "there", "you", "yes", "yeah", "yep", "right",
-        "here", "help", "please", "today", "thanks", "thank",
+        "a", "am", "are", "audible", "can", "check", "checking", "clearly", "clear", "could", "do", "does",
+        "fine", "good", "hear", "hello", "hey", "hi", "how", "i", "if", "im", "is", "it", "may", "me",
+        "mic", "microphone", "morning", "afternoon", "evening", "now", "oh", "okay", "ok", "on", "my",
+        "please", "right", "still", "sound", "sounds", "test", "testing", "the", "there", "to", "working",
+        "whether", "you", "yes", "yeah", "yep", "here", "help", "today", "thanks", "thank", "just", "ask",
+        "asking", "someone", "anyone", "are", "your",
+        "that",
     }
-    if set(words) - front_desk_words - name_words:
+    word_set = set(words)
+    if word_set - front_desk_words - name_words:
         return None
 
     has_greeting = any(word in {"hello", "hi", "hey", "good"} for word in words) and len(words) <= 6
     has_presence_check = (
-        "audible" in words
-        or ("hear" in words and ("me" in words or "you" in words))
-        or ("there" in words and ("are" in words or "hello" in words))
+        "audible" in word_set
+        or ("hear" in word_set and ("me" in word_set or "you" in word_set))
+        or ("there" in word_set and ("are" in word_set or "hello" in word_set))
+        or (
+            bool({"sound", "sounds"} & word_set)
+            and bool({"okay", "ok", "good", "fine", "clear"} & word_set)
+        )
+        or (
+            bool({"mic", "microphone"} & word_set)
+            and bool({"working", "okay", "ok", "good", "fine", "on"} & word_set)
+        )
     )
     address = f", {patient_name.strip()}" if patient_name.strip() else ""
     if has_presence_check:
