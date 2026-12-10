@@ -1568,12 +1568,20 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="AIERA Care API", version="1.0.0", lifespan=lifespan)
+cors_origins = [
+    origin.strip()
+    for origin in (
+        os.getenv("AIERA_CORS_ORIGINS")
+        or "http://127.0.0.1:4173,http://localhost:4173,http://localhost:3000,http://127.0.0.1:3000"
+    ).split(",")
+    if origin.strip()
+]
+production_frontend_origin = "https://aiera-care.vercel.app"
+if production_frontend_origin not in cors_origins:
+    cors_origins.append(production_frontend_origin)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        origin.strip() for origin in (os.getenv("AIERA_CORS_ORIGINS") or "http://127.0.0.1:4173,http://localhost:4173,http://localhost:3000,http://127.0.0.1:3000").split(",")
-        if origin.strip()
-    ],
+    allow_origins=cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
