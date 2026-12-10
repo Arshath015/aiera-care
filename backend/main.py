@@ -23,7 +23,19 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jose import JWTError, jwt
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
-from sqlalchemy import Column, DateTime, Float, ForeignKey, Integer, String, Text, create_engine, select, text
+from sqlalchemy import (
+    Column,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    create_engine,
+    inspect as sqlalchemy_inspect,
+    select,
+    text,
+)
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Session, relationship, sessionmaker
 from groq_provider import GroqCancellationToken, GroqRequestCancelled, GroqUnavailable, groq_keys
@@ -320,11 +332,14 @@ Base.metadata.create_all(engine)
 
 def ensure_schema():
     with engine.begin() as connection:
-        patient_columns = {row[1] for row in connection.execute(text("PRAGMA table_info(patients)")).fetchall()}
-        ticket_columns = {row[1] for row in connection.execute(text("PRAGMA table_info(tickets)")).fetchall()}
-        visit_columns = {row[1] for row in connection.execute(text("PRAGMA table_info(visits)")).fetchall()}
-        record_columns = {row[1] for row in connection.execute(text("PRAGMA table_info(medical_records)")).fetchall()}
-        prescription_columns = {row[1] for row in connection.execute(text("PRAGMA table_info(prescriptions)")).fetchall()}
+        def table_columns(table_name: str) -> set[str]:
+            return {column["name"] for column in sqlalchemy_inspect(connection).get_columns(table_name)}
+
+        patient_columns = table_columns("patients")
+        ticket_columns = table_columns("tickets")
+        visit_columns = table_columns("visits")
+        record_columns = table_columns("medical_records")
+        prescription_columns = table_columns("prescriptions")
         if "date_of_birth" not in patient_columns:
             connection.execute(text("ALTER TABLE patients ADD COLUMN date_of_birth VARCHAR"))
         if "address" not in patient_columns:
@@ -337,10 +352,10 @@ def ensure_schema():
             connection.execute(text("ALTER TABLE tickets ADD COLUMN consultation_id INTEGER REFERENCES visits(id)"))
         if "related_ticket_id" not in ticket_columns:
             connection.execute(text("ALTER TABLE tickets ADD COLUMN related_ticket_id VARCHAR"))
-        conversation_columns = {row[1] for row in connection.execute(text("PRAGMA table_info(conversations)")).fetchall()}
+        conversation_columns = table_columns("conversations")
         if "state_json" not in conversation_columns:
             connection.execute(text("ALTER TABLE conversations ADD COLUMN state_json TEXT"))
-        callback_columns = {row[1] for row in connection.execute(text("PRAGMA table_info(callbacks)")).fetchall()}
+        callback_columns = table_columns("callbacks")
         for column in ("scheduled_for", "retry_of", "sms_status", "sms_updated_at", "sms_updated_by", "severity"):
             if column not in callback_columns:
                 connection.execute(text(f"ALTER TABLE callbacks ADD COLUMN {column} VARCHAR"))
@@ -395,7 +410,7 @@ def ensure_schema():
             "tickets",
             "followups",
         ):
-            columns = {row[1] for row in connection.execute(text(f"PRAGMA table_info({table_name})")).fetchall()}
+            columns = table_columns(table_name)
             if "archived_at" not in columns:
                 connection.execute(text(f"ALTER TABLE {table_name} ADD COLUMN archived_at VARCHAR"))
             if "deleted_at" not in columns:
