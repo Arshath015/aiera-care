@@ -6,7 +6,7 @@ import {
 } from 'lucide-react'
 import { api, API } from './api'
 import {
-  classifyEscalationResponse, formatErrorMessage, hasExplicitPatientNameClaim, hasIdentityConfirmationSignal, isNearBottom,
+  classifyEscalationResponse, formatErrorMessage, isNearBottom,
   isNewQuestionDuringEscalation, isReadResponseRequest, isTopicChangeIntro, isTypingTarget, normalizeSpeech,
   pickVariant, prefetchInOrder, pushToTalkKeyDown, pushToTalkKeyUp, shouldAutoScroll, splitConfirmation,
   splitForSpeech, SPEECH_MAX_IN_FLIGHT, withDoctorOffer,
@@ -191,7 +191,6 @@ export default function PatientPortal({ callback }: { callback?: CallbackSession
   const stuckToBottomRef = useRef(true)
   const messageCountRef = useRef(0)
   const responseDecisionRef = useRef<{ open: boolean; clarified: boolean }>({ open: false, clarified: false })
-  const identityCheckPendingRef = useRef(false)
   const audioContextRef = useRef<AudioContext | null>(null)
   const speechPlaybackResolveRef = useRef<(() => void) | null>(null)
   const speechPlaybackIdRef = useRef(0)
@@ -743,17 +742,6 @@ export default function PatientPortal({ callback }: { callback?: CallbackSession
         transition('ready')
         return
       }
-      const resolvesPendingIdentity = identityCheckPendingRef.current
-        && (hasIdentityConfirmationSignal(text, patient?.name ?? '') || hasExplicitPatientNameClaim(text))
-      if (result.low_confidence === true && !resolvesPendingIdentity) {
-        identityCheckPendingRef.current = true
-        const prompt = patient?.name
-          ? `Sorry, I may have misheard you. Am I speaking with ${patient.name} right now? Please say yes if that's correct.`
-          : 'Sorry, I may have misheard you. Please repeat your name clearly before continuing.'
-        appendMessage('Aiera Care', prompt)
-        await speakAndReady(prompt, turnId)
-        return
-      }
       await handlePatientUtterance(text, turnId)
     } catch (reason) {
       if (reason instanceof DOMException && reason.name === 'AbortError') return
@@ -769,20 +757,6 @@ export default function PatientPortal({ callback }: { callback?: CallbackSession
 
   const handlePatientUtterance = async (spoken: string, traceId: string) => {
     const normalized = normalizeSpeech(spoken)
-    if (identityCheckPendingRef.current) {
-      const verifiedName = patient?.name ?? ''
-      const confirmed = hasIdentityConfirmationSignal(spoken, verifiedName)
-      if (!confirmed && !hasExplicitPatientNameClaim(spoken)) {
-        appendMessage('You', spoken)
-        const prompt = verifiedName
-          ? `For your privacy, I can't discuss personal information until you confirm that you're ${verifiedName}. Please say yes if that's correct.`
-          : 'For your privacy, please repeat your name clearly before continuing.'
-        appendMessage('Aiera Care', prompt)
-        await speakAndReady(prompt, traceId)
-        return
-      }
-      identityCheckPendingRef.current = false
-    }
     const now = Date.now()
     if (normalized === lastSubmittedRef.current.text && now - lastSubmittedRef.current.time < 4000) {
       voiceTrace('duplicate-utterance-ignored', traceId, { words: normalized.split(' ').length })
@@ -1073,7 +1047,6 @@ export default function PatientPortal({ callback }: { callback?: CallbackSession
     }
     if (generation !== callGenerationRef.current || isCallState('ended')) return
     conversationIdRef.current = result.conversation_id
-    identityCheckPendingRef.current = result.intent === 'identity_verification'
     const answer: string = result.escalation_offer ? withDoctorOffer(result.reply) : result.reply
     const reply = prefix ? `${prefix} ${answer}` : answer
     appendMessage('Aiera Care', reply, result.sources)
@@ -1232,7 +1205,6 @@ export default function PatientPortal({ callback }: { callback?: CallbackSession
       }
       if (!isCallState('verifying_patient')) return
       idFailuresRef.current = 0
-      identityCheckPendingRef.current = false
       patientTokenRef.current = result.token
       conversationIdRef.current = result.conversation_id
       setPatient(result.patient)
@@ -1341,7 +1313,6 @@ export default function PatientPortal({ callback }: { callback?: CallbackSession
   const endCall = () => {
     holdingSpaceRef.current = false
     if (callStateRef.current === 'idle' || callStateRef.current === 'ended') return
-    identityCheckPendingRef.current = false
     const token = patientTokenRef.current
     const conversation = conversationIdRef.current
     const duration = secondsRef.current
@@ -1396,7 +1367,6 @@ export default function PatientPortal({ callback }: { callback?: CallbackSession
   const resetCall = () => {
     holdingSpaceRef.current = false
     if (callStateRef.current !== 'ended') return
-    identityCheckPendingRef.current = false
     callStateRef.current = 'idle'
     setCallState('idle')
     patientTokenRef.current = ''
@@ -1430,7 +1400,6 @@ export default function PatientPortal({ callback }: { callback?: CallbackSession
     if (callStateRef.current !== 'idle' || !consent) return
     consentRef.current = true
     callGenerationRef.current += 1
-    identityCheckPendingRef.current = false
     const generation = callGenerationRef.current
     callTraceIdRef.current = `${generation}-call`
     callStartedAtRef.current = performance.now()

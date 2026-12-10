@@ -23,12 +23,17 @@ class PatientVoiceState(TypedDict, total=False):
     escalation_offer: dict[str, Any] | None
     provider: str
     context: dict[str, Any]
+    verification_status: str
+    safety_guidance: dict[str, Any]
     clarify_kind: str
     severity: str
     classify_with_llm: Callable[[str], dict[str, Any] | None] | None
     retrieve_records: Callable[[str, str], list[dict[str, Any]]]
     retrieve_knowledge: Callable[[str, list[dict[str, Any]]], list[dict[str, str]]]
-    generate_answer: Callable[[str, list[dict[str, Any]], list[dict[str, str]], str], str | tuple[str, str]]
+    generate_answer: Callable[
+        [str, list[dict[str, Any]], list[dict[str, str]], str, dict[str, Any]],
+        str | tuple[str, str],
+    ]
 
 
 _MEDICATION_CHANGE_TERMS = (
@@ -235,68 +240,6 @@ def is_followup_question(question: str) -> bool:
     )
 
 
-_ACKNOWLEDGEMENT = re.compile(
-    r"^(?:ok(?:ay)?|alright|all right|got it|understood|i see|i understand|fine|great|good|cool|"
-    r"sure|right|makes sense|that(?:'s| is| makes) (?:fine|clear|great|good|all|sense)|"
-    r"no(?: thanks| thank you)?|nope|nothing else|that(?:'s| is) all|that will be all|i(?:'m| am) (?:good|fine|done))"
-    r"(?:\s+(?:thanks|thank you))?$"
-)
-_CLOSING = re.compile(r"\b(?:bye|goodbye|good bye|have a (?:good|nice) day)\b")
-_THANKS = re.compile(r"\b(?:thanks|thank you|thankyou|appreciate it)\b")
-_GREETING = re.compile(r"\b(?:hello|hi|hey|good (?:morning|afternoon|evening))\b")
-_PRESENCE = re.compile(
-    r"\b(?:(?:in)?audible|hear me|(?:can|could) you hear(?: me)?|do you hear me|are you there|is anyone there|"
-    r"sound(?:s)? (?:okay|ok|good|fine|clear)|(?:(?:the|my) )?(?:mic|microphone)(?: is)? "
-    r"(?:working|okay|ok|good|fine|on))\b"
-)
-
-
-_SMALLTALK = {
-    "presence": ["Yes, I can hear you. What would you like help with?", "I can hear you fine. How can I help?", "Yes, I'm here. What do you need?"],
-    "closing": ["Take care. You can call again anytime if you need anything.", "Take care, and call again whenever you need.", "Goodbye for now, and look after yourself."],
-    "done": ["Alright. Take care, and call again if you need anything.", "Okay, take care. We're here if you need us.", "Alright then, take care."],
-    "ack": ["Alright. Is there anything else I can help with?", "Okay. Let me know if there's anything else.", "Sure. What else can I do for you?"],
-    "thanks": ["You're welcome. Is there anything else I can help with?", "Happy to help. Anything else?", "Of course. Let me know if you need anything else."],
-    "greeting": ["Hello, how can I help you today?", "Hi there, what can I help you with?", "Hello, what can I help you with?"],
-}
-
-
-def vary(options: list[str], seed: int = 0) -> str:
-    """Pick a wording by the turn number, so consecutive turns never repeat the same line."""
-    return options[int(seed) % len(options)]
-
-
-def conversational_reply(question: str, seed: int = 0, patient_name: str = "") -> str | None:
-    """Short natural reply for greetings, thanks and acknowledgements; never raises a ticket. The wording varies from
-    turn to turn."""
-    lower = re.sub(r"[^a-z' ]+", " ", question.casefold())
-    lower = re.sub(r"\s+", " ", lower).strip()
-    if _PRESENCE.search(lower):
-        if patient_name.strip():
-            return f"Yes, I can hear you clearly, {patient_name.strip()}. How can I help you today?"
-        return vary(_SMALLTALK["presence"], seed)
-    if _CLOSING.search(lower):
-        return vary(_SMALLTALK["closing"], seed)
-    if _ACKNOWLEDGEMENT.match(lower):
-        if lower.startswith(("no", "nothing", "that's all", "that is all", "that will be all", "i'm done", "i am done")):
-            return vary(_SMALLTALK["done"], seed)
-        return vary(_SMALLTALK["ack"], seed)
-    if _THANKS.search(lower) and len(lower.split()) <= 6:
-        return vary(_SMALLTALK["thanks"], seed)
-    if _GREETING.search(lower) and len(lower.split()) <= 5:
-        if patient_name.strip():
-            return f"Hello, {patient_name.strip()}, how can I help you today?"
-        return vary(_SMALLTALK["greeting"], seed)
-    return None
-
-
-def ticket_ack(urgent: bool, seed: int = 0) -> str:
-    """Said when a doctor request has just been created; the wording follows the priority."""
-    if urgent:
-        return vary(["Done, I've raised this as a high-priority request.", "I've marked this high priority and sent it to your doctor's team."], seed)
-    return vary(["Done, I've passed this to your doctor's team.", "All set, your doctor's team has it now.", "I've sent that to your doctor's team."], seed)
-
-
 _GENERIC_FORMS = {"tablet", "tablets", "lotion", "cream", "syrup", "capsule", "ointment", "drops", "gel"}
 
 
@@ -327,8 +270,6 @@ def classify_intent(question: str, context: dict[str, Any] | None = None) -> dic
     urgency = assess_urgency(lower)
     if urgency == "Critical":
         return {"intent": "emergency", "needs_records": False, "needs_knowledge": False, "requires_judgment": True}
-    if conversational_reply(lower) is not None:
-        return {"intent": "smalltalk", "needs_records": False, "needs_knowledge": False, "requires_judgment": False}
     if _CONFUSED.search(lower):
         return {"intent": "repeat_request", "needs_records": False, "needs_knowledge": False, "requires_judgment": False}
     if urgency:
@@ -415,6 +356,8 @@ def classify_intent(question: str, context: dict[str, Any] | None = None) -> dic
 
 
 _LLM_INTENTS = {
+    "smalltalk": {"needs_records": False, "needs_knowledge": False, "requires_judgment": False},
+    "out_of_scope": {"needs_records": False, "needs_knowledge": False, "requires_judgment": False},
     "response_timeline": {"needs_records": False, "needs_knowledge": False, "requires_judgment": False},
     "callback_question": {"needs_records": False, "needs_knowledge": False, "requires_judgment": False},
     "escalation_status": {"needs_records": False, "needs_knowledge": False, "requires_judgment": False},
@@ -423,10 +366,6 @@ _LLM_INTENTS = {
     "medical_question": {"needs_records": True, "needs_knowledge": False, "requires_judgment": False},
     "doctor_request": {"needs_records": True, "needs_knowledge": False, "requires_judgment": True},
 }
-CLARIFY_TIMING = (
-    "Do you mean how long the doctor will take to reply to your question, "
-    "or when your next consultation is?"
-)
 
 
 def _interpret_with_llm(state: PatientVoiceState, question: str):
@@ -436,7 +375,7 @@ def _interpret_with_llm(state: PatientVoiceState, question: str):
     if not interpret:
         return None
     try:
-        decision = interpret(state["question"])
+        decision = interpret(question)
     except Exception:
         return None
     if not isinstance(decision, dict):
@@ -448,8 +387,8 @@ def _interpret_with_llm(state: PatientVoiceState, question: str):
             return {"intent": "ambiguous", "needs_records": False, "needs_knowledge": False,
                     "requires_judgment": False, "reply": clarification[:240], "clarify_kind": "llm"}
         return None
-    if intent in ("response_timeline", "callback_question", "escalation_status") and not _has_escalation(state.get("context")):
-        return None   # never answer about a ticket that does not exist
+    if intent in ("callback_question", "escalation_status") and not _has_escalation(state.get("context")):
+        return None
     if intent in _LLM_INTENTS:
         return {"intent": intent, **_LLM_INTENTS[intent]}
     return None
@@ -476,6 +415,20 @@ def _classify(state: PatientVoiceState):
     # An emergency is never read as the answer to an earlier clarification question.
     if assess_urgency(state["question"]) == "Critical":
         return {"intent": "emergency", "needs_records": False, "needs_knowledge": False, "requires_judgment": True}
+    if state.get("verification_status") == "pending_verification":
+        return {
+            "intent": "verification_pending",
+            "needs_records": False,
+            "needs_knowledge": False,
+            "requires_judgment": False,
+        }
+    if (context or {}).get("escalation_confirmed"):
+        return {
+            "intent": "confirmation",
+            "needs_records": False,
+            "needs_knowledge": False,
+            "requires_judgment": False,
+        }
     pending = (context or {}).get("pending_clarification")
     if pending:
         # Resolve the answer against what was asked before interpreting it on its own.
@@ -498,27 +451,14 @@ def _classify(state: PatientVoiceState):
         interpreted = _interpret_with_llm(state, question)
         if interpreted:
             classified = interpreted
-    if classified["intent"] == "smalltalk":
-        return {**update, **classified,
-                "reply": conversational_reply(
-                    question,
-                    int((context or {}).get("variant_seed", 0)),
-                    state.get("patient_name", ""),
-                ) or "What would you like help with?"}
-    if classified["intent"] == "ambiguous":
-        return {**update, **classified, "reply": classified.get("reply") or CLARIFY_TIMING}
-    if classified["intent"] == "out_of_scope":
-        return {
-            **update,
-            **classified,
-            "reply": "I can help with your visit records, prescriptions and general health questions. What would you like to know?",
-        }
     return {**update, **classified}
 
 
 def _route_after_classification(state: PatientVoiceState):
     if state.get("reply"):
         return "finish"
+    if state["intent"] == "verification_pending":
+        return "generate_answer"
     if state["intent"] in ("emergency", "response_timeline", "escalation_status", "callback_question", "confirmation",
                            "new_symptom", "visit_request"):
         return "safety_check"
@@ -640,26 +580,17 @@ def prescription_list_reply(records: list[dict[str, Any]]) -> str | None:
     return f"Your doctor prescribed {len(prescriptions)} medicines. {described}."
 
 
-def _new_symptom_reply(state: PatientVoiceState) -> dict[str, Any]:
-    """A new or worsening symptom: advise seeing the doctor, compare with the last consultation, and ask the patient
-    to confirm a request that is raised with the right priority (High for bleeding, swelling, pus, fever...)."""
-    context = state.get("context") or {}
+def _new_symptom_guidance(state: PatientVoiceState) -> dict[str, Any]:
     severity = state.get("severity") or "High"
-    last = context.get("last_consultation") or {}
-    basis = _summarize_visit_reason(last.get("reason") or last.get("diagnosis"))
-    since = (
-        f"Since this is new compared with your last visit for {basis}, "
-        if basis else "Since this is worth checking, "
-    )
-    seed = int(context.get("variant_seed", 0))
-    opener = vary(["I'm sorry you're dealing with that.", "That sounds uncomfortable, and I'm sorry.", "I'm sorry to hear that."], seed)
-    if severity == "High":
-        ask = vary(["Shall I raise this as a high-priority request?", "Shall I mark this high priority and send it to your care team?"], seed)
-        reply = f"{opener} {since}please see your doctor soon to have it checked. {ask}"
-    else:
-        reply = f"{opener} {since}it's best to let your doctor know. Shall I send this to your care team?"
+    last = (state.get("context") or {}).get("last_consultation") or {}
     return {
-        "reply": reply,
+        "safety_guidance": {
+            "kind": "new_or_worsening_symptom",
+            "priority": severity,
+            "previous_visit_summary": _summarize_visit_reason(last.get("reason") or last.get("diagnosis")),
+            "recommendation": "Recommend timely review by the patient's doctor; do not diagnose.",
+            "ask_before_escalating": True,
+        },
         "escalation_offer": {
             "reason": f"New or worsening symptom reported by the patient: {state.get('question', '')}"[:200],
             "priority": severity,
@@ -669,75 +600,39 @@ def _new_symptom_reply(state: PatientVoiceState) -> dict[str, Any]:
     }
 
 
-def _escalation_reply(state: PatientVoiceState) -> dict[str, Any]:
-    """Answers about a request that already exists (status, how long, will they call) from the structured ticket
-    state only. Nothing here asks the patient to create a ticket that exists, and no time is ever invented."""
+def _escalation_guidance(state: PatientVoiceState) -> dict[str, Any]:
     context = state.get("context") or {}
     items = context.get("escalations") or []
-    intent = state["intent"]
-    if not items and context.get("pending_offer"):
-        note = context.get("response_time_note")
-        return {"reply": "I haven't sent it to your doctor yet. Once it's sent, we'll call you back when they reply, "
-                         "though I can't give an exact time. Shall I send it now?"}
-    if not items:
-        if intent == "confirmation":
-            return {"reply": "I'm not sure which question you'd like me to pass on. What would you like to ask your doctor?"}
-        return {"reply": "No question has been sent to your doctor yet. What would you like to ask them?"}
     open_items = [item for item in items if item.get("status") not in ("Resolved", "Closed")]
-    latest = (open_items or items)[0]
-    status = str(latest.get("status") or "Open").lower()
-    callback = latest.get("callback") or {}
-    callback_status = callback.get("status")
-
-    if latest.get("has_response") and latest.get("delivered"):
-        return {"reply": f"Your doctor has already replied to your request, and I shared it with you on this call."}
-    if latest.get("has_response"):
-        if callback_status in ("Pending", "Ringing"):
-            return {"reply": f"Your doctor has replied to your request, and we're calling you now."}
-        if callback_status == "Scheduled":
-            return {"reply": f"Your doctor has replied to your request. We missed you, and a retry call is already scheduled."}
-        if callback_status == "Not Answered":
-            return {"reply": f"Your doctor has replied to your request, but we couldn't reach you. Please call the hospital to hear it."}
-        return {"reply": f"Your doctor has replied to your request. We'll call you to share it."}
-
-    note = context.get("response_time_note")
-    if intent == "callback_question":
-        reply = f"Yes. Once your doctor replies, we'll call you back on your registered number."
-    elif intent == "confirmation":
-        reply = f"Your request is already with your care team ({status}), so there's nothing more to send."
-    elif intent == "escalation_status":
-        reply = f"Your request has reached your care team and is {status}, awaiting doctor review."
-        if context.get("repeat_question"):
-            reply = "There's no change yet. It's still with your doctor, and we'll call you as soon as they reply."
-    elif context.get("repeat_question"):
-        reply = "It's still awaiting your doctor's review, and I don't have an exact time yet. We'll call you once they reply."
-    else:
-        reply = f"Your request is {status}, awaiting doctor review. I can't give an exact time, and we'll call you back once they reply."
-        if note:
-            reply = f"Your request is {status}. {note} I can't promise an exact time, and we'll call you back once they reply."
-    return {"reply": reply}
-
-
-def _offer(state: PatientVoiceState, reason: str, priority: str = "Medium", department: str = "OP Clinical Team"):
-    lowered = reason.casefold()
-    if "medication change" in lowered:
-        reply = "I can't recommend changing your medication."
-    elif "doctor" in lowered and "requested" in lowered:
-        reply = "Of course, your doctor can help with that."
-    elif "follow-up" in lowered:
-        reply = "I don't see a follow-up date in your records."
-    elif "not found" in lowered:
-        reply = "I don't see that in your records."
-    elif "reference" in lowered:
-        reply = "I couldn't find a reliable source for that."
-    elif "does not specify" in lowered:
-        reply = "Your prescription doesn't cover that."
-    else:
-        reply = "That depends on your condition, so your doctor should decide."
-    if _WORRY.search(state.get("retrieval_question", state["question"])) and "emergency" not in lowered:
-        reply = f"I'm sorry you're dealing with that. {reply}"
+    latest = (open_items or items or [None])[0]
     return {
-        "reply": reply,
+        "safety_guidance": {
+            "kind": "care_team_request_status",
+            "intent": state.get("intent"),
+            "just_confirmed": bool(context.get("escalation_confirmed")),
+            "pending_offer": bool(context.get("pending_offer")),
+            "request": latest,
+            "response_time_note": context.get("response_time_note"),
+            "repeat_question": bool(context.get("repeat_question")),
+            "do_not_invent_response_times": True,
+        }
+    }
+
+
+def _offer(
+    state: PatientVoiceState,
+    reason: str,
+    priority: str = "Medium",
+    department: str = "OP Clinical Team",
+) -> dict[str, Any]:
+    return {
+        "safety_guidance": {
+            "kind": "clinical_review_offer",
+            "reason": reason,
+            "priority": priority,
+            "department": department,
+            "ask_before_escalating": True,
+        },
         "escalation_offer": {
             "reason": reason,
             "priority": priority,
@@ -751,7 +646,10 @@ def _safety_check(state: PatientVoiceState):
     intent = state["intent"]
     if intent == "emergency":
         return {
-            "reply": "This could be an emergency. Call 112 now or go to the nearest emergency department. Ask someone nearby to stay with you; do not wait for a reply here.",
+            "safety_guidance": {
+                "kind": "possible_emergency",
+                "instruction": "Tell the patient to call 112 or go to the nearest emergency department now, ask someone nearby to stay, and not wait for a reply here.",
+            },
             "escalation_offer": {
                 "reason": "Possible emergency symptoms",
                 "priority": "Critical",
@@ -760,23 +658,26 @@ def _safety_check(state: PatientVoiceState):
             },
         }
     if intent in ("response_timeline", "escalation_status", "callback_question", "confirmation"):
-        return _escalation_reply(state)
+        return _escalation_guidance(state)
     if intent == "new_symptom":
-        return _new_symptom_reply(state)
+        return _new_symptom_guidance(state)
     if intent == "visit_request":
         context = state.get("context") or {}
         urgent = any(
             item.get("priority") in ("High", "Critical") and item.get("status") not in ("Resolved", "Closed")
             for item in context.get("escalations", [])
         ) or ((context.get("pending_offer") or {}).get("offer", {}).get("priority") in ("High", "Critical"))
-        if urgent:
-            return {"reply": "You can come in right away, or check with the front desk to arrange an appointment."}
-        return {"reply": "You can check with the front desk to arrange an appointment."}
+        return {
+            "safety_guidance": {
+                "kind": "visit_request",
+                "direct_to_front_desk": True,
+                "urgent_request_active": urgent,
+            }
+        }
     if intent == "prescription_list":
-        reply = prescription_list_reply(state.get("records", []))
-        if reply:
-            return {"reply": reply}
-        return _offer(state, "Requested prescription was not found in approved patient records")
+        if not any(record.get("type") == "Prescription" for record in state.get("records", [])):
+            return _offer(state, "Requested prescription was not found in approved patient records")
+        return {"safety_guidance": {"kind": "prescription_list", "use_only_approved_records": True}}
     if intent == "doctor_request":
         return _offer(state, "Patient requested doctor assistance")
     if intent == "medication_change":
@@ -787,18 +688,14 @@ def _safety_check(state: PatientVoiceState):
                 continue
             match = _FOLLOWUP_DURATION.search(record.get("details", ""))
             if match:
-                preposition = match.group(1) or match.group(3)
-                duration = match.group(2) or match.group(4)
-                return {"reply": f"Your doctor advised you to follow up {preposition} {duration}."}
+                return {"safety_guidance": {"kind": "followup_timing", "approved_record": record}}
         scheduled = next(
             (record for record in state.get("records", [])
              if record.get("type") == "Doctor-approved follow-up" and str(record.get("date") or "").strip()),
             None,
         )
         if scheduled:
-            instruction = str(scheduled.get("details") or "").strip().rstrip(".")
-            when = str(scheduled["date"]).strip()
-            return {"reply": f"Your follow-up is scheduled for {when}." + (f" {instruction}." if instruction else "")}
+            return {"safety_guidance": {"kind": "scheduled_followup", "approved_record": scheduled}}
         return _offer(state, "No approved follow-up timing was found in the patient record")
 
     records = state.get("records", [])
@@ -819,8 +716,7 @@ def _safety_check(state: PatientVoiceState):
             return _offer(state, "Requested information was not found in approved patient records")
         if state.get("needs_knowledge") and not sources and not records:
             if not state.get("requires_judgment"):
-                # A plain general question with no reference found: say so, don't open a doctor request.
-                return {"reply": "I couldn't find a reliable source for that. Could you rephrase it, or tell me which medicine or condition you mean?"}
+                return {"safety_guidance": {"kind": "reference_unavailable", "ask_patient_to_rephrase": True}}
             return _offer(state, "Reliable medical reference information was unavailable")
         if state.get("requires_judgment"):
             return _offer(state, "Question requires clinical judgment", "High")
@@ -832,11 +728,27 @@ def _route_after_safety(state: PatientVoiceState):
 
 
 def _generate_answer(state: PatientVoiceState):
+    context = state.get("context") or {}
+    if state.get("verification_status") == "pending_verification":
+        answer_context = {
+            "verification_status": "pending_verification",
+            "authenticated_patient_name": state.get("patient_name", ""),
+            "safety_guidance": state.get("safety_guidance", {}),
+        }
+    else:
+        answer_context = {
+            "verification_status": "verified",
+            "authenticated_patient_name": state.get("patient_name", ""),
+            "pending_escalation_offer": context.get("pending_offer"),
+            "last_discussed_topic": context.get("last_discussed_topic"),
+            "safety_guidance": state.get("safety_guidance", {}),
+        }
     generated = state["generate_answer"](
         state["question"],
         state.get("records", []),
         state.get("sources", []),
         state.get("language", "English"),
+        answer_context,
     )
     if isinstance(generated, tuple):
         reply, provider = generated
@@ -849,7 +761,7 @@ def _generate_answer(state: PatientVoiceState):
     if ASK_CARE_TEAM_MARKER in reply and _NOT_COVERED.search(result["reply"]):
         # The model said the record does not answer this (or it needs the doctor's judgement): offer the care team.
         # A complete answer that merely carries the marker by mistake is not turned into a doctor request.
-        result["escalation_offer"] = {
+        result["escalation_offer"] = state.get("escalation_offer") or {
             "reason": "The approved patient record does not answer the patient's question",
             "priority": "Medium",
             "department": "OP Clinical Team",
@@ -869,7 +781,12 @@ def _build_graph():
     graph.add_conditional_edges(
         "classify_intent",
         _route_after_classification,
-        {"finish": END, "safety_check": "safety_check", "retrieve_records": "retrieve_patient_records"},
+        {
+            "finish": END,
+            "safety_check": "safety_check",
+            "retrieve_records": "retrieve_patient_records",
+            "generate_answer": "generate_answer",
+        },
     )
     graph.add_conditional_edges(
         "retrieve_patient_records",
@@ -898,9 +815,13 @@ def run_patient_voice_graph(
     language: str,
     retrieve_records: Callable[[str, str], list[dict[str, Any]]],
     retrieve_knowledge: Callable[[str, list[dict[str, Any]]], list[dict[str, str]]],
-    generate_answer: Callable[[str, list[dict[str, Any]], list[dict[str, str]], str], str | tuple[str, str]],
+    generate_answer: Callable[
+        [str, list[dict[str, Any]], list[dict[str, str]], str, dict[str, Any]],
+        str | tuple[str, str],
+    ],
     context: dict[str, Any] | None = None,
     classify_with_llm: Callable[[str], dict[str, Any] | None] | None = None,
+    verification_status: str = "verified",
 ) -> PatientVoiceState:
     return _patient_voice_graph.invoke({
         "context": context or {},
@@ -908,6 +829,7 @@ def run_patient_voice_graph(
         "question": question,
         "retrieval_question": retrieval_question or question,
         "patient_name": patient_name,
+        "verification_status": verification_status,
         "consultation_id": consultation_id,
         "language": language,
         "retrieve_records": retrieve_records,

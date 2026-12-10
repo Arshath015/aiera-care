@@ -6,27 +6,6 @@ export const normalizeSpeech = (value: string) => value.toLocaleLowerCase()
   .replace(/\s+/g, ' ')
   .trim()
 
-export const matchesPatientName = (spoken: string, patientName: string) => {
-  const normalizedName = normalizeSpeech(patientName)
-  const normalizedSpoken = normalizeSpeech(spoken)
-  return Boolean(normalizedName && ` ${normalizedSpoken} `.includes(` ${normalizedName} `))
-}
-
-export const hasIdentityConfirmationSignal = (spoken: string, patientName: string) => {
-  const phrase = normalizeSpeech(spoken)
-  const firstName = normalizeSpeech(patientName).split(' ')[0]
-  return /\b(?:yes|yeah|yep|yup|correct|speaking)\b/.test(phrase)
-    || matchesPatientName(spoken, patientName)
-    || Boolean(firstName && ` ${phrase} `.includes(` ${firstName} `))
-}
-
-export const hasExplicitPatientNameClaim = (spoken: string) =>
-  /\b(?:my name is|call me|i am|im|this is)\b/.test(normalizeSpeech(spoken))
-
-export const isSimpleIdentityConfirmation = (spoken: string) =>
-  /^(?:yes|yeah|yep|yup|correct|thats me|that is me|yes i am)$/.test(normalizeSpeech(spoken))
-
-
 // "Oh, yes, please" is still a yes: hesitation words before the answer are ignored.
 const LEADING_FILLERS = /^(?:(?:oh|uh+|um+|hm+|ah|er|well|so|alright|all right)\b[\s,.!-]*)+/i
 

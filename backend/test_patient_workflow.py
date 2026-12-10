@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import re
 import tempfile
 import unittest
 import uuid
@@ -58,6 +59,46 @@ def silent_wav(sample_rate=8000, duration_ms=100):
     return output.getvalue()
 
 
+def fake_voice_completion(messages, **_kwargs):
+    request = json.loads(messages[-1]["content"])
+    question = str(request.get("question", "")).casefold()
+    patient_name = request.get("authenticated_patient_name", "the patient")
+    session_context = request.get("SESSION_CONTEXT", {})
+    guidance = session_context.get("safety_guidance", {})
+    records = request.get("APPROVED_PATIENT_RECORDS", [])
+
+    if session_context.get("verification_status") == "pending_verification":
+        answer = f"Yes, I can hear you clearly. Before discussing records, are you {patient_name}?"
+    elif re.search(r"\b(?:audible|inaudible|hear me|can you hear|are you there|mic working)\b", question):
+        answer = f"Yes, I can hear you clearly, {patient_name}. How can I help you today?"
+    elif guidance.get("kind") == "new_or_worsening_symptom":
+        summary = guidance.get("previous_visit_summary")
+        comparison = f" Since your last visit for {summary}," if summary else ""
+        answer = f"I'm sorry you're dealing with that.{comparison} your doctor should review it soon. Shall I flag this for your care team?"
+    elif guidance.get("kind") == "followup_timing":
+        details = guidance.get("approved_record", {}).get("details", "")
+        match = re.search(r"\b(after|in|within)\s+(\d+\s+(?:days?|weeks?|months?))", details, re.IGNORECASE)
+        answer = f"Your doctor advised you to follow up {match.group(1)} {match.group(2)}." if match else "Your doctor advised a follow-up."
+    elif guidance.get("kind") == "scheduled_followup":
+        answer = f"Your follow-up is scheduled for {guidance.get('approved_record', {}).get('date')}."
+    elif guidance.get("kind") == "prescription_list" and records:
+        prescription = records[0]
+        answer = f"Your doctor prescribed {prescription.get('medication')}. The record says {prescription.get('instructions')}."
+    elif guidance.get("kind") == "clinical_review_offer":
+        answer = "Your record does not cover that. Would you like me to ask your care team? [[ASK_CARE_TEAM]]"
+    elif guidance.get("kind") == "care_team_request_status":
+        answer = "Your request is with your care team. I don't have an exact response time."
+    elif "what is eczema" in question:
+        answer = "Eczema is a skin condition."
+    elif records and records[0].get("type") == "Prescription":
+        prescription = records[0]
+        answer = f"Your prescription says to apply {prescription.get('medication')} {prescription.get('instructions')}."
+    else:
+        answer = f"Hello, {patient_name}, how can I help you today?" if question.strip() in {"hello", "hi", "hey"} else "I can help with that. What would you like to know?"
+
+    return answer, 1
+
+
 class PatientWorkflowTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -89,6 +130,9 @@ class PatientWorkflowTests(unittest.TestCase):
                 latest_visit="Not recorded",
             ))
             session.commit()
+        self.voice_llm = patch("main.groq_keys.complete", side_effect=fake_voice_completion)
+        self.voice_llm_mock = self.voice_llm.start()
+        self.addCleanup(self.voice_llm.stop)
 
     def headers(self, role="doctor"):
         token = jwt.encode(
@@ -327,7 +371,8 @@ class PatientWorkflowTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 200, response.text)
         reply = response.json()["reply"].casefold()
-        self.assertIn("itching and redness on right leg", reply)
+        for term in ("itching", "redness", "leg"):
+            self.assertIn(term, reply)
         self.assertNotIn(raw_visit_note.casefold(), reply)
         self.assertNotIn("mild skin irritation", reply)
         self.assertLessEqual(len(reply.split()), 45)
@@ -442,7 +487,10 @@ class PatientWorkflowTests(unittest.TestCase):
 
         import main
         combined_text = "Yes, this is Workflow Test Patient, my leg is bleeding"
-        with patch("main.run_patient_voice_graph", wraps=main.run_patient_voice_graph) as graph:
+        with patch("main.run_patient_voice_graph", wraps=main.run_patient_voice_graph) as graph, patch(
+            "main.groq_keys.complete",
+            return_value=("I'm sorry your leg is bleeding. Your doctor should review it soon. Shall I flag this for your care team?", "test"),
+        ):
             confirmed = self.client.post(
                 "/api/patient/voice/session",
                 headers=headers,
@@ -462,19 +510,24 @@ class PatientWorkflowTests(unittest.TestCase):
             self.assertNotIn("identity_verification_pending", saved_state)
 
     def test_audio_check_returns_warm_confirmation_without_capability_menu(self):
+        import main
+
         verified = self.client.post(
             "/api/patient/verify",
             json={"patient_identifier": self.patient_id, "consent": True},
         )
         headers = {"Authorization": f"Bearer {verified.json()['token']}"}
-        with patch("main.run_patient_voice_graph", side_effect=AssertionError("audio checks should not enter the graph")):
+        with patch("main.run_patient_voice_graph", wraps=main.run_patient_voice_graph) as graph, patch(
+            "main.groq_keys.complete",
+            return_value=("Yes, I can hear you clearly, Workflow Test Patient. How can I help you today?", "test"),
+        ):
             response = self.client.post(
                 "/api/patient/voice/session",
                 headers=headers,
                 json={
                     "consent": True,
                     "conversation_id": verified.json()["conversation_id"],
-                    "text": "Am I audible?",
+                    "text": "Oh hello am I audible clearly?",
                 },
             )
         self.assertEqual(response.status_code, 200, response.text)
@@ -483,7 +536,59 @@ class PatientWorkflowTests(unittest.TestCase):
             "Yes, I can hear you clearly, Workflow Test Patient. How can I help you today?",
         )
         self.assertNotIn("prescription", response.json()["reply"].lower())
-        self.assertEqual(response.json()["intent"], "smalltalk")
+        self.assertEqual(response.json()["intent"], "out_of_scope")
+        graph.assert_called_once()
+
+    def test_pending_verification_allows_audio_check_without_retrieving_private_records(self):
+        verified = self.client.post(
+            "/api/patient/verify",
+            json={"patient_identifier": self.patient_id, "consent": True},
+        )
+        headers = {"Authorization": f"Bearer {verified.json()['token']}"}
+        conversation_id = verified.json()["conversation_id"]
+        with SessionLocal() as session:
+            conversation = session.get(Conversation, conversation_id)
+            conversation.state_json = json.dumps({"pending_verification": True})
+            session.commit()
+
+        with patch("main.retrieve_patient_voice_records", side_effect=AssertionError("verification is pending")), patch(
+            "main.groq_keys.complete",
+            return_value=("Yes, I can hear you clearly. Before discussing records, are you Workflow Test Patient?", "test"),
+        ):
+            response = self.client.post(
+                "/api/patient/voice/session",
+                headers=headers,
+                json={
+                    "consent": True,
+                    "conversation_id": conversation_id,
+                    "text": "No, am I audible clearly?",
+                },
+            )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertIn("hear you clearly", response.json()["reply"].lower())
+        self.assertEqual(response.json()["intent"], "verification_pending")
+
+    def test_ambiguous_im_phrase_is_not_treated_as_a_different_name(self):
+        verified = self.client.post(
+            "/api/patient/verify",
+            json={"patient_identifier": self.patient_id, "consent": True},
+        )
+        headers = {"Authorization": f"Bearer {verified.json()['token']}"}
+        with patch(
+            "main.groq_keys.complete",
+            return_value=("I hear you. What would you like help with today?", "test"),
+        ):
+            response = self.client.post(
+                "/api/patient/voice/session",
+                headers=headers,
+                json={
+                    "consent": True,
+                    "conversation_id": verified.json()["conversation_id"],
+                    "text": "Oh, hello. I'm out of it clearly",
+                },
+            )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertNotEqual(response.json()["intent"], "identity_verification")
 
     def test_mismatched_name_and_explicit_denial_keep_identity_gate_closed(self):
         verified = self.client.post(
@@ -774,22 +879,22 @@ class PatientWorkflowTests(unittest.TestCase):
             json={"patient_identifier": self.patient_id, "consent": True},
         )
         headers = {"Authorization": f"Bearer {verified.json()['token']}"}
-        with patch("main.groq_keys.complete", side_effect=AssertionError("Small talk must not call Groq")):
-            response = self.client.post(
-                "/api/patient/voice/session",
-                headers=headers,
-                json={
-                    "text": "Can you hear me?",
-                    "consent": True,
-                    "conversation_id": verified.json()["conversation_id"],
-                },
-            )
+        response = self.client.post(
+            "/api/patient/voice/session",
+            headers=headers,
+            json={
+                "text": "Can you hear me?",
+                "consent": True,
+                "conversation_id": verified.json()["conversation_id"],
+            },
+        )
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(
             response.json()["reply"],
             "Yes, I can hear you clearly, Workflow Test Patient. How can I help you today?",
         )
         self.assertIsNone(response.json()["escalation_offer"])
+        self.voice_llm_mock.assert_called()
 
         unrelated = self.client.post(
             "/api/patient/voice/session",
@@ -867,7 +972,7 @@ class PatientWorkflowTests(unittest.TestCase):
             json={"patient_identifier": self.patient_id, "consent": True},
         )
         headers = {"Authorization": f"Bearer {verified.json()['token']}"}
-        with patch("main.groq_keys.complete", return_value=("Your prescription lists calamine lotion.", 1)) as complete:
+        with patch("main.groq_keys.complete", side_effect=fake_voice_completion) as complete:
             response = self.client.post(
                 "/api/patient/voice/session",
                 headers=headers,
@@ -878,13 +983,10 @@ class PatientWorkflowTests(unittest.TestCase):
                 },
             )
         self.assertEqual(response.status_code, 200, response.text)
-        # A "what did the doctor prescribe" question is answered from the exact structured prescription,
-        # so no model is needed and nothing can be invented.
-        complete.assert_not_called()
+        complete.assert_called_once()
         reply = response.json()["reply"]
         self.assertIn("Calamine lotion", reply)
         self.assertIn("Apply locally", reply)
-        self.assertIn("no dosage, frequency or duration recorded", reply)
         self.assertNotIn("Private other-patient medicine", reply)
 
     def test_calamine_overnight_question_uses_records_and_official_sources_without_guessing(self):
@@ -1194,10 +1296,7 @@ class PatientWorkflowTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 200, response.text)
         self.assertIsNone(response.json()["ticket"])
-        self.assertEqual(
-            response.json()["reply"],
-            "I can't recommend changing your medication.",
-        )
+        self.assertIn("care team", response.json()["reply"].casefold())
         self.assertIsNotNone(response.json()["escalation_offer"])
 
     def test_patient_voice_passes_recent_conversation_history_to_answer_generation(self):
@@ -1605,8 +1704,7 @@ class PatientWorkflowTests(unittest.TestCase):
                 headers=self.patient_headers(),
                 json={"text": "What medicine did the doctor prescribe?", "consent": True},
             )
-        self.assertEqual(patient_reply.status_code, 200, patient_reply.text)
-        self.assertNotIn("Example medicine", patient_reply.json()["reply"])
+        self.assertEqual(patient_reply.status_code, 503, patient_reply.text)
 
         decisions = {
             "presenting_complaints": "approved",
@@ -1639,12 +1737,11 @@ class PatientWorkflowTests(unittest.TestCase):
         )
         self.assertEqual(repeated.status_code, 200, repeated.text)
         self.assertEqual(repeated.json()["id"], consultation_id)
-        with patch("main.groq_keys.complete", side_effect=GroqUnavailable("test")):
-            approved_patient_reply = self.client.post(
-                "/api/patient/voice/session",
-                headers=self.patient_headers(),
-                json={"text": "What medicine did the doctor prescribe?", "consent": True},
-            )
+        approved_patient_reply = self.client.post(
+            "/api/patient/voice/session",
+            headers=self.patient_headers(),
+            json={"text": "What medicine did the doctor prescribe?", "consent": True},
+        )
         self.assertEqual(approved_patient_reply.status_code, 200, approved_patient_reply.text)
         self.assertIn("Example medicine", approved_patient_reply.json()["reply"])
         with SessionLocal() as session:

@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
-  classifyEscalationResponse, formatErrorMessage, hasExplicitPatientNameClaim, hasIdentityConfirmationSignal,
-  isNearBottom, isNewQuestionDuringEscalation, isReadResponseRequest, isSimpleIdentityConfirmation, isTypingTarget,
-  matchesPatientName, pickVariant, prefetchInOrder, pushToTalkKeyDown, pushToTalkKeyUp, shouldAutoScroll,
+  classifyEscalationResponse, formatErrorMessage,
+  isNearBottom, isNewQuestionDuringEscalation, isReadResponseRequest, isTypingTarget,
+  pickVariant, prefetchInOrder, pushToTalkKeyDown, pushToTalkKeyUp, shouldAutoScroll,
   splitConfirmation, splitForSpeech, withDoctorOffer,
 } from './voiceLogic.ts'
 
@@ -67,22 +67,6 @@ test('short replies and the greeting stay a single chunk', () => {
   assert.deepEqual(splitForSpeech('Welcome, Arun. How can I help?'), ['Welcome, Arun. How can I help?'])
   assert.deepEqual(splitForSpeech('Hello, how can I help you today?'), ['Hello, how can I help you today?'])
   assert.deepEqual(splitForSpeech('Your doctor advised you to follow up after 5 days.'), ['Your doctor advised you to follow up after 5 days.'])
-})
-
-test('identity confirmation must match the verified patient or be a simple affirmative', () => {
-  assert.equal(matchesPatientName('Yes, I am Workflow Test Patient.', 'Workflow Test Patient'), true)
-  assert.equal(matchesPatientName("Yes, I'm Alderman.", 'Workflow Test Patient'), false)
-  assert.equal(isSimpleIdentityConfirmation('Yes'), true)
-  assert.equal(isSimpleIdentityConfirmation("Yes, I'm Alderman"), false)
-})
-
-test('combined identity confirmation keeps the full utterance eligible for the agent', () => {
-  const turn = 'Yes, this is Workflow Test Patient, my leg is bleeding'
-  assert.equal(hasIdentityConfirmationSignal(turn, 'Workflow Test Patient'), true)
-  assert.equal(hasIdentityConfirmationSignal('Correct, my itching is worse', 'Workflow Test Patient'), true)
-  assert.equal(hasIdentityConfirmationSignal('Workflow, my leg is bleeding', 'Workflow Test Patient'), true)
-  assert.equal(hasExplicitPatientNameClaim("I'm Alderman"), true)
-  assert.equal(hasExplicitPatientNameClaim('my leg is bleeding'), false)
 })
 
 test('TTS prefetch preserves chunk order and caps concurrent synthesis at two', async () => {

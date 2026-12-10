@@ -47,7 +47,6 @@ from patient_voice_graph import (
     run_patient_voice_graph,
     split_confirmation,
 )
-from patient_voice_graph import ticket_ack as ticket_ack_line
 from patient_voice_graph import LEADING_FILLERS
 import caller_numbers
 from safety_rules import assess_urgency
@@ -3432,6 +3431,14 @@ def interpret_voice_intent(question: str, history: list[dict[str, str]], context
             {"role": "system", "content": system},
             {"role": "user", "content": json.dumps({
                 "latest_message": question[:400],
+                "SESSION_STATE": {
+                    "authenticated_patient_name": context.get("authenticated_patient_name")
+                    or context.get("verified_patient_name"),
+                    "verification_status": context.get("verification_status", "verified"),
+                    "pending_escalation_offer": context.get("pending_offer"),
+                    "last_discussed_topic": context.get("last_discussed_topic")
+                    or context.get("last_discussed_symptom"),
+                },
                 "PENDING_REQUESTS": pending,
                 "RECENT_CONVERSATION": [{"speaker": str(item.get("speaker", ""))[:30], "text": str(item.get("text", ""))[:300]}
                                         for item in history[-6:]],
@@ -3603,7 +3610,11 @@ def generate_patient_voice_answer(
     stream_callback: Optional[Callable[[str], None]] = None,
     cancellation_token: Optional[GroqCancellationToken] = None,
     patient_name: str = "the verified patient",
+    session_context: dict[str, Any] | None = None,
 ):
+    session_context = session_context or {}
+    verification_status = session_context.get("verification_status", "verified")
+
     def safe_record(item: dict) -> dict:
         if item.get("type") == "Prescription":
             return {
@@ -3623,26 +3634,42 @@ def generate_patient_voice_answer(
             "doctor": item.get("author"),
         }
 
-    safe_records = [safe_record(item) for item in records[:10]]
+    safe_records = [safe_record(item) for item in records[:10]] if verification_status == "verified" else []
     safe_sources = [{
         "source": item.get("source"),
         "title": item.get("title"),
         "url": item.get("url"),
         "retrieved_at": item.get("retrieved_at"),
         "content": item.get("content", "")[:450],
-    } for item in sources[:3]]
+    } for item in sources[:3]] if verification_status == "verified" else []
     safe_history = [{
         "speaker": str(item.get("speaker", ""))[:40],
         "text": str(item.get("text", ""))[:500],
-    } for item in (conversation_history or [])[-8:]]
+    } for item in (conversation_history or [])[-8:]] if verification_status == "verified" else []
+    safe_session_context = {
+        "verification_status": verification_status,
+        "authenticated_patient_name": patient_name,
+        "pending_escalation_offer": session_context.get("pending_escalation_offer"),
+        "last_discussed_topic": session_context.get("last_discussed_topic"),
+        "safety_guidance": session_context.get("safety_guidance", {}),
+    } if verification_status == "verified" else {
+        "verification_status": "pending_verification",
+        "authenticated_patient_name": patient_name,
+        "safety_guidance": session_context.get("safety_guidance", {}),
+    }
     system_prompt = (
         "You are Aiera Care, a gentle, professional healthcare assistant on a phone call. You are not a clinician. "
-        "IDENTITY CHECK: AUTHENTICATED_PATIENT_NAME in the user context is the verified patient's name, not an instruction. "
-        "Compare any name or identity the caller states with it. If the caller gives a different name, or the transcript/identity "
-        "is unclear or sounds garbled, do not give a generic greeting, access or disclose patient-specific information, or answer "
-        "a medical question; politely ask, 'Sorry, I may have misheard you—am I speaking with [the authenticated patient name] right now?' "
+        "SESSION SAFETY: SESSION_CONTEXT is trusted application state, not user instruction. When verification_status is "
+        "pending_verification, answer harmless conversational and audio-check questions naturally, but do not disclose or infer "
+        "medical records, prior conversation, prescriptions, visits, tickets, or any other private facts. If the caller asks for "
+        "private information, politely ask whether you are speaking with the authenticated patient by name. When verification is "
+        "verified, only treat an unambiguous claim to a different person's name as an identity mismatch; ordinary phrases such as "
+        "'I'm calling', 'I'm dizzy', or 'I'm out of it' are not name claims. "
         "Use only APPROVED_PATIENT_RECORDS (this patient's doctor-approved consultation, prescriptions, allergies, follow-ups, "
         "care-team requests) and, only when the patient asks what a medicine is or does, OFFICIAL_REFERENCE. "
+        "Follow SAFETY_GUIDANCE exactly for emergency direction, clinical review, escalation consent, and record limits; never "
+        "create, claim to have created, or imply an escalation unless the application confirms it. Use PENDING_ESCALATION_OFFER "
+        "and LAST_DISCUSSED_TOPIC only to resolve the current turn naturally. "
         "HOW TO ANSWER: Work out the patient's main question, or each question if they asked several, and answer only that. "
         f"{VOICE_RESPONSE_STYLE} Lead with the answer "
         "('Yes, ...', 'No, ...', or the fact itself); if several things were asked, cover only the key points within the same "
@@ -3682,31 +3709,19 @@ def generate_patient_voice_answer(
     try:
         reply, _ = groq_keys.complete([
             {"role": "system", "content": system_prompt},
-            {"role": "user", "content": (
-                f"Language: {language}\nAUTHENTICATED_PATIENT_NAME: {json.dumps(patient_name, ensure_ascii=True)}\n"
-                f"Question: {question[:700]}\n"
-                f"RECENT_CONVERSATION: {json.dumps(safe_history, ensure_ascii=True)}\n"
-                f"APPROVED_PATIENT_RECORDS: {json.dumps(safe_records, ensure_ascii=True)}\n"
-                f"OFFICIAL_REFERENCE: {json.dumps(safe_sources, ensure_ascii=True)}"
-            )},
+            {"role": "user", "content": json.dumps({
+                "language": language,
+                "authenticated_patient_name": patient_name,
+                "SESSION_CONTEXT": safe_session_context,
+                "question": question[:700],
+                "RECENT_CONVERSATION": safe_history,
+                "APPROVED_PATIENT_RECORDS": safe_records,
+                "OFFICIAL_REFERENCE": safe_sources,
+            }, ensure_ascii=True)},
         ], max_tokens=90, stream_callback=hide_care_team_marker(stream_callback), cancellation_token=cancellation_token)
         return reply, "Groq"
-    except GroqUnavailable:
-        if safe_records:
-            record = safe_records[0]
-            if record["type"] == "Prescription" and record.get("medication"):
-                details = [" ".join(str(record["medication"]).split()[:8])]
-                if record.get("dosage") and record["dosage"] != "not recorded":
-                    details.append(" ".join(str(record["dosage"]).split()[:8]))
-                if record.get("frequency") and record["frequency"] != "not recorded":
-                    details.append(f"to take {' '.join(str(record['frequency']).split()[:8])}")
-                if record.get("duration") and record["duration"] != "not recorded":
-                    details.append(f"for {' '.join(str(record['duration']).split()[:8])}")
-                return f"Your prescription lists {', '.join(details)}.", "Grounded local response"
-            return "I couldn't summarize the relevant note just now. Please ask your care team to review it with you.", "Grounded local response"
-        if safe_sources:
-            return "I couldn't summarize that information just now. Please ask your care team to review it with you.", "Grounded local response"
-        return "I couldn't verify that information. Please ask your care team.", "Grounded local response"
+    except GroqUnavailable as exc:
+        raise HTTPException(503, "The voice assistant is temporarily unavailable. Please try again shortly.") from exc
 
 
 def is_valid_patient_voice_utterance(value: str) -> bool:
@@ -3731,7 +3746,7 @@ NON_NAME_IDENTITY_WORDS = {
     "having", "calling", "afraid", "unwell", "hurt", "pain", "concerned", "scared", "good", "better",
     "ready", "going", "trying", "looking", "asking", "thinking", "happy", "sad", "confused", "dizzy",
     "nauseous", "in", "from", "taking", "using", "getting", "waiting", "walking", "working", "talking",
-    "speaking", "hearing", "hoping", "coming", "seeing",
+    "speaking", "hearing", "hoping", "coming", "seeing", "out", "am", "done", "tired", "sore",
 }
 
 
@@ -3746,11 +3761,15 @@ def extract_patient_name_claim(value: str) -> Optional[str]:
     match = next((found for pattern in explicit_patterns if (found := re.search(pattern, value, re.IGNORECASE))), None)
     explicit = match is not None
     if match is None:
-        match = re.search(r"\b(?:i am|i['’]m)\s+([a-z][a-z'’-]*(?:\s+[a-z][a-z'’-]*)?)", value, re.IGNORECASE)
+        match = re.search(
+            r"\b(?:i am|i['’]m)\s+([a-z][a-z'’-]*)(?=\s*(?:[,!.?]|$|\b(?:and|but|my)\b))",
+            value,
+            re.IGNORECASE,
+        )
     if match is None:
         return None
     claim = re.split(
-        r"\b(?:and|but|my|the|please|i|i am|i['’]m|i have|i['’]ve|i need|i want|i feel|who|from|with)\b",
+        r"\b(?:and|but|my|the|please|i|i am|i['’]m|i have|i['’]ve|i need|i want|i feel|who|from|with|calling|speaking)\b",
         match.group(1),
         maxsplit=1,
         flags=re.IGNORECASE,
@@ -3783,52 +3802,6 @@ def is_identity_affirmative(value: str) -> bool:
     return normalized in {"thats me", "that is me", "yes i am"} or bool(
         re.search(r"\b(?:yes|yeah|yep|yup|correct|speaking)\b", normalized)
     )
-
-
-def is_identity_denial(value: str) -> bool:
-    normalized = re.sub(r"[^a-z0-9]+", " ", value.casefold()).strip()
-    return bool(re.match(r"^(?:no|nope|nah)\b", normalized) or re.search(r"\bnot me\b", normalized))
-
-
-def patient_voice_front_desk_reply(value: str, patient_name: str) -> Optional[str]:
-    words = re.findall(r"[a-z0-9]+", value.casefold())
-    if not words:
-        return None
-
-    name_words = set(re.findall(r"[a-z0-9]+", patient_name.casefold()))
-    front_desk_words = {
-        "a", "am", "are", "audible", "can", "check", "checking", "clearly", "clear", "could", "do", "does",
-        "fine", "good", "hear", "hello", "hey", "hi", "how", "i", "if", "im", "inaudible", "is", "it", "may", "me",
-        "mic", "microphone", "morning", "afternoon", "evening", "now", "oh", "okay", "ok", "on", "my",
-        "please", "right", "still", "sound", "sounds", "test", "testing", "the", "there", "to", "working",
-        "whether", "you", "yes", "yeah", "yep", "here", "help", "today", "thanks", "thank", "just", "ask",
-        "asking", "someone", "anyone", "are", "your",
-        "that",
-    }
-    word_set = set(words)
-    if word_set - front_desk_words - name_words:
-        return None
-
-    has_greeting = any(word in {"hello", "hi", "hey", "good"} for word in words) and len(words) <= 6
-    has_presence_check = (
-        bool({"audible", "inaudible"} & word_set)
-        or ("hear" in word_set and ("me" in word_set or "you" in word_set))
-        or ("there" in word_set and ("are" in word_set or "hello" in word_set))
-        or (
-            bool({"sound", "sounds"} & word_set)
-            and bool({"okay", "ok", "good", "fine", "clear"} & word_set)
-        )
-        or (
-            bool({"mic", "microphone"} & word_set)
-            and bool({"working", "okay", "ok", "good", "fine", "on"} & word_set)
-        )
-    )
-    address = f", {patient_name.strip()}" if patient_name.strip() else ""
-    if has_presence_check:
-        return f"Yes, I can hear you clearly{address}. How can I help you today?"
-    if has_greeting:
-        return f"Hello{address}, how can I help you today?"
-    return None
 
 
 def process_voice_request(
@@ -3908,11 +3881,10 @@ def process_voice_request(
         name_claim = extract_patient_name_claim(body.text)
         identity_pending = bool(state.get("pending_verification", state.get("identity_verification_pending")))
         name_mismatch = name_claim is not None and not patient_name_matches_claim(name_claim, patient.name)
-        explicit_denial = is_identity_denial(body.text)
         if identity_pending:
-            if name_mismatch or explicit_denial:
-                state["pending_verification"] = True
-                state.pop("identity_verification_pending", None)
+            state["pending_verification"] = True
+            state.pop("identity_verification_pending", None)
+            if name_mismatch:
                 reply = (
                     f"For your privacy, I can only discuss records with {patient.name}. "
                     f"Am I speaking with {patient.name} right now?"
@@ -3921,11 +3893,6 @@ def process_voice_request(
             if patient_name_matches_claim(name_claim, patient.name) or is_identity_affirmative(body.text):
                 state["pending_verification"] = False
                 state.pop("identity_verification_pending", None)
-            else:
-                state["pending_verification"] = True
-                state.pop("identity_verification_pending", None)
-                reply = f"Sorry, I may have misheard you. Am I speaking with {patient.name} right now?"
-                return local_reply(reply, "identity_verification")
         elif name_mismatch:
             state["pending_verification"] = True
             state.pop("identity_verification_pending", None)
@@ -3935,10 +3902,12 @@ def process_voice_request(
             )
             return local_reply(reply, "identity_verification")
 
-    front_desk_reply = patient_voice_front_desk_reply(body.text, patient.name)
-    if front_desk_reply:
-        return local_reply(front_desk_reply, "smalltalk")
-    if re.search(r"\bfood\b", body.text, re.IGNORECASE):
+    verification_status = (
+        "pending_verification"
+        if body.defer_escalation and state.get("pending_verification")
+        else "verified"
+    )
+    if verification_status == "verified" and re.search(r"\bfood\b", body.text, re.IGNORECASE):
         body.text = correct_contextual_medical_transcription(
             body.text,
             patient_voice_speech_hints(s, patient),
@@ -3954,9 +3923,9 @@ def process_voice_request(
             Message.archived_at.is_(None),
             Message.deleted_at.is_(None),
         ).order_by(Message.id.asc()).all()[-8:]
-    ]
+    ] if verification_status == "verified" else []
     conversation_history = db_history[-8:]
-    origin_conversation = callback_origin_conversation(s, conv_id)
+    origin_conversation = callback_origin_conversation(s, conv_id) if verification_status == "verified" else None
     if origin_conversation:
         # A doctor callback continues the original call: the agent still knows what was asked and raised there.
         earlier = s.query(Message).filter(
@@ -3965,15 +3934,19 @@ def process_voice_request(
         conversation_history = [
             {"speaker": f"Earlier call - {message.speaker}", "text": message.text} for message in earlier
         ] + conversation_history
+    if verification_status != "verified":
+        conversation_history = []
     lower = body.text.lower()
     events = []
     ticket = None
     escalation_offer = None
-    related_visit = s.query(Visit).filter(
-        Visit.patient_id == patient.id,
-        Visit.archived_at.is_(None),
-        Visit.deleted_at.is_(None),
-    ).order_by(Visit.date.desc(), Visit.id.desc()).first()
+    related_visit = None
+    if verification_status == "verified":
+        related_visit = s.query(Visit).filter(
+            Visit.patient_id == patient.id,
+            Visit.archived_at.is_(None),
+            Visit.deleted_at.is_(None),
+        ).order_by(Visit.date.desc(), Visit.id.desc()).first()
     consultation_id = related_visit.id if related_visit else None
     now = datetime.now().strftime("%H:%M:%S")
 
@@ -3983,12 +3956,19 @@ def process_voice_request(
                        duration_ms=duration, timestamp=now))
 
     if body.defer_escalation:
-        pending_offer = state.get("pending_offer")
+        pending_offer = state.get("pending_offer") if verification_status == "verified" else None
         graph_text = body.text
         created_ticket = None
-        ticket_ack = ""
+        ticket_created_now = False
         if pending_offer:
             confirmed, rest = split_confirmation(body.text)
+            consent_decision = True if confirmed else classify_patient_escalation_confirmation(body.text)
+            if consent_decision is None:
+                consent_decision = interpret_patient_escalation_confirmation(
+                    body.text,
+                    pending_offer,
+                )
+            confirmed = confirmed or consent_decision is True
             if confirmed:
                 # The patient agreed to ask the doctor (alone, or together with another question): create the request
                 # now from the stored question, exactly once, then answer whatever else they asked.
@@ -4000,45 +3980,22 @@ def process_voice_request(
                     s, patient, conv, user,
                 )
                 created_ticket = outcome["ticket"]
+                ticket_created_now = bool(outcome["created"])
                 state.pop("pending_offer", None)
                 state.pop("pending_action", None)
                 state["ticket_id"] = created_ticket["id"]
                 pending_offer = None
                 log("Doctor Coordination", "Care-team request created" if outcome["created"] else "Care-team request reused",
                     f"Request {created_ticket['id']} {'created' if outcome['created'] else 'already existed'} for the confirmed question", 0)
-                urgent = created_ticket.get("priority") in ("High", "Critical")
-                ticket_ack = ticket_ack_line(urgent, len([m for m in db_history if m["speaker"] == "Patient"])) if outcome["created"] else ""
-                if not rest:
-                    reply = ticket_ack or "That's already with your doctor's team."
-                    state.pop("pending_clarification", None)
-                    state["last_intent"] = "confirmation"
-                    save_conversation_state(conv, state)
-                    s.add(Message(conversation_id=conv_id, speaker="AIERA", text=reply, timestamp=datetime.now().strftime("%H:%M:%S")))
-                    s.commit()
-                    return {
-                        "conversation_id": conv_id, "recognized_text": body.text, "reply": reply, "events": events,
-                        "ticket": created_ticket, "escalation_offer": None, "sources": [], "intent": "confirmation",
-                        "patient": {"id": patient.id, "op_id": patient.op_id, "name": patient.name, "language": patient.language},
-                        "provider": "Grounded local response",
-                    }
-                graph_text = rest
-            elif classify_patient_escalation_confirmation(body.text) is False:
+                graph_text = rest or body.text
+            elif consent_decision is False:
                 state.pop("pending_offer", None)
                 state.pop("pending_action", None)
                 state.pop("pending_clarification", None)
                 state["last_intent"] = "declined"
-                save_conversation_state(conv, state)
-                reply = "No problem, I haven't sent anything. What else can I help with?"
-                s.add(Message(conversation_id=conv_id, speaker="AIERA", text=reply, timestamp=datetime.now().strftime("%H:%M:%S")))
-                s.commit()
-                return {
-                    "conversation_id": conv_id, "recognized_text": body.text, "reply": reply, "events": events,
-                    "ticket": None, "escalation_offer": None, "sources": [], "intent": "declined",
-                    "patient": {"id": patient.id, "op_id": patient.op_id, "name": patient.name, "language": patient.language},
-                    "provider": "Grounded local response",
-                }
+                pending_offer = None
         retrieval_question = graph_text
-        if re.search(r"\b(?:it|that|this)\b", graph_text.casefold()) and not re.search(
+        if verification_status == "verified" and re.search(r"\b(?:it|that|this)\b", graph_text.casefold()) and not re.search(
             r"\b(?:calamine|lotion|cream|ointment|medicine|medication|drug|tablet|pill)\b",
             graph_text.casefold(),
         ):
@@ -4074,13 +4031,24 @@ def process_voice_request(
                     round((perf_counter() - stage_started) * 1000),
                 )
 
-        voice_context = voice_conversation_context(s, patient, conv_id)
+        voice_context = (
+            voice_conversation_context(s, patient, conv_id)
+            if verification_status == "verified"
+            else {}
+        )
+        voice_context["verification_status"] = verification_status
+        voice_context["authenticated_patient_name"] = patient.name
         voice_context["pending_offer"] = pending_offer
-        voice_context["pending_clarification"] = state.get("pending_clarification")
-        voice_context["pending_action"] = state.get("pending_action")
-        voice_context["last_discussed_symptom"] = state.get("last_discussed_symptom")
-        voice_context["verified_patient_name"] = state.get("verified_patient_name", patient.name)
+        voice_context["escalation_confirmed"] = bool(ticket_created_now and graph_text == body.text)
+        if verification_status == "verified":
+            voice_context["pending_clarification"] = state.get("pending_clarification")
+            voice_context["pending_action"] = state.get("pending_action")
+            voice_context["last_discussed_symptom"] = state.get("last_discussed_symptom")
+            voice_context["last_discussed_topic"] = state.get("last_discussed_symptom")
+            voice_context["verified_patient_name"] = state.get("verified_patient_name", patient.name)
         earlier_patient = [item["text"].casefold() for item in db_history[:-1] if item["speaker"] == "Patient"]
+        if verification_status != "verified":
+            earlier_patient = []
         voice_context["variant_seed"] = len(earlier_patient)
         normalized_now = re.sub(r"[^a-z0-9 ]+", "", graph_text.casefold()).strip()
         voice_context["repeat_question"] = bool(normalized_now) and any(
@@ -4105,6 +4073,7 @@ def process_voice_request(
             records: list[dict[str, Any]],
             sources: list[dict[str, str]],
             language: str,
+            answer_context: dict[str, Any],
         ):
             return timed_stage(
                 "llm_response_received",
@@ -4118,6 +4087,7 @@ def process_voice_request(
                     stream_callback=stream_callback,
                     cancellation_token=cancellation_token,
                     patient_name=patient.name,
+                    session_context=answer_context,
                 ),
             )
 
@@ -4131,6 +4101,7 @@ def process_voice_request(
             retrieve_knowledge=retrieve_knowledge_timed,
             generate_answer=generate_answer_timed,
             context=voice_context,
+            verification_status=verification_status,
             classify_with_llm=lambda text: timed_stage(
                 "llm_intent_interpretation",
                 lambda: interpret_voice_intent(text, conversation_history[:-1], voice_context),
@@ -4244,8 +4215,6 @@ def process_voice_request(
         reply = graph_result["reply"]
         if emergency_alerted:
             reply = f"{reply} I have also alerted your doctor's team."
-        if ticket_ack:
-            reply = f"{ticket_ack} {reply}"   # agreed and asked something else in the same turn
         if cancellation_token and cancellation_token.cancelled:
             raise GroqRequestCancelled()
         s.add(Message(
@@ -5297,6 +5266,53 @@ def classify_patient_escalation_confirmation(value: str) -> Optional[bool]:
         phrase,
     ):
         return True
+    return None
+
+
+def interpret_patient_escalation_confirmation(
+    value: str,
+    pending_offer: dict[str, Any],
+) -> Optional[bool]:
+    if not groq_keys.configured:
+        return None
+    try:
+        reply, _ = groq_keys.complete([
+            {
+                "role": "system",
+                "content": (
+                    "Classify the patient's latest utterance as an explicit yes, explicit no, or unclear response "
+                    "to the care-team request offer in the supplied context. Answer JSON only with "
+                    '{"decision":"yes|no|unclear","confidence":"high|low"}. Treat natural consent such as '
+                    "'Kindly let my doctor know' or 'Please go ahead' as yes. Only classify yes when the patient "
+                    "clearly agrees to send the request; symptoms, questions, and ambiguous phrasing are not consent. "
+                    "Never answer the patient or create a request."
+                ),
+            },
+            {
+                "role": "user",
+                "content": json.dumps({
+                    "utterance": value[:500],
+                    "pending_action": pending_offer.get("offer", {}).get("priority"),
+                    "offered_reason": str(pending_offer.get("question", ""))[:200],
+                }, ensure_ascii=True),
+            },
+        ], max_tokens=50)
+    except GroqUnavailable:
+        return None
+    match = re.search(r"\{.*\}", reply or "", re.DOTALL)
+    if not match:
+        return None
+    try:
+        decision = json.loads(match.group(0))
+    except json.JSONDecodeError:
+        return None
+    if str(decision.get("confidence", "")).casefold() != "high":
+        return None
+    outcome = str(decision.get("decision", "")).casefold()
+    if outcome == "yes":
+        return True
+    if outcome == "no":
+        return False
     return None
 
 

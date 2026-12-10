@@ -1,7 +1,9 @@
+import json
 import os
 import tempfile
 import unittest
 import uuid
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
@@ -10,6 +12,7 @@ os.environ.setdefault("DATABASE_URL", "sqlite:///" + os.path.join(_test_database
 
 from jose import jwt  # noqa: E402
 
+import main  # noqa: E402
 from main import (  # noqa: E402
     Base, Patient, SECRET, SessionLocal, Ticket, app, classify_patient_escalation_confirmation,
     correct_contextual_medical_transcription, engine, ensure_schema,
@@ -88,6 +91,26 @@ class EmergencyCallTests(unittest.TestCase):
         token = jwt.encode({"sub": self.patient_id, "patient_id": self.patient_id, "name": "Safety Test", "role": "patient"},
                            SECRET, algorithm="HS256")
         self.headers = {"Authorization": f"Bearer {token}"}
+        self.completion_patch = patch("main.groq_keys.complete", side_effect=self.complete_voice)
+        self.completion_patch.start()
+        self.addCleanup(self.completion_patch.stop)
+
+    @staticmethod
+    def complete_voice(messages, **_kwargs):
+        request = json.loads(messages[-1]["content"])
+        guidance = request.get("SESSION_CONTEXT", {}).get("safety_guidance", {})
+        kind = guidance.get("kind")
+        if kind == "possible_emergency":
+            return "Please call 112 or go to the nearest emergency department now.", 1
+        if kind == "new_or_worsening_symptom":
+            return (
+                "I'm sorry you're dealing with that. Please have your doctor check it soon. "
+                "Would you like me to raise this as a high-priority request?",
+                1,
+            )
+        if kind == "care_team_request_status" and guidance.get("just_confirmed"):
+            return "I've sent your concern to your doctor as a high-priority request.", 1
+        return "I'm here to help.", 1
 
     def say(self, text, conversation_id=None):
         response = self.client.post("/api/patient/voice/session", headers=self.headers,
@@ -151,6 +174,7 @@ class CallOfferThenYesTests(unittest.TestCase):
     setUpClass = classmethod(EmergencyCallTests.setUpClass.__func__)
     tearDownClass = classmethod(EmergencyCallTests.tearDownClass.__func__)
     setUp, say, tickets = EmergencyCallTests.setUp, EmergencyCallTests.say, EmergencyCallTests.tickets
+    complete_voice = staticmethod(EmergencyCallTests.complete_voice)
 
     def test_a_hesitant_yes_sends_the_request(self):
         first = self.say("There is pus coming out of the rash.")

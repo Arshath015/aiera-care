@@ -1,22 +1,25 @@
+import json
 import os
+import re
 import tempfile
 import unittest
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
-from unittest.mock import patch
+from unittest.mock import PropertyMock, patch
 
 from fastapi import Response
 from fastapi.testclient import TestClient
 
 _test_database = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
 os.environ.setdefault("DATABASE_URL", "sqlite:///" + os.path.join(_test_database.name, "callbacks.db").replace("\\", "/"))
-os.environ["AIERA_LLM_INTENT"] = "off"  # tests never call a live language model
+os.environ["AIERA_LLM_INTENT"] = "off"  # intent calls are enabled explicitly with mocked completion in focused tests
 
 from jose import jwt  # noqa: E402
 
 import callback_service  # noqa: E402
 import caller_numbers  # noqa: E402
+import main  # noqa: E402
 from main import (  # noqa: E402
     AgentLog,
     Base,
@@ -33,6 +36,139 @@ from main import (  # noqa: E402
     engine,
     ensure_schema,
 )
+
+
+def fake_patient_voice_completion(messages, **_kwargs):
+    system = messages[0]["content"]
+    request = json.loads(messages[-1]["content"])
+    if "Classify the patient's latest utterance as an explicit yes" in system:
+        phrase = request.get("utterance", "").casefold()
+        decision = "yes" if re.search(r"\b(?:yes|please go ahead|kindly let|inform|tell|notify)\b", phrase) else (
+            "no" if re.search(r"\b(?:no|not now|don't want)\b", phrase) else "unclear"
+        )
+        return json.dumps({"decision": decision, "confidence": "high"}), 1
+    if "You classify the patient's latest message in a hospital phone call" in system:
+        phrase = request.get("latest_message", "").casefold()
+        if "next consultation" in phrase:
+            decision = {"intent": "followup_question", "confidence": "high"}
+        elif "yeah" in phrase and "when will i get back" in phrase:
+            decision = {"intent": "response_timeline", "confidence": "high"}
+        elif "when will i get back" in phrase and "how much time" in phrase:
+            decision = {"intent": "clarify", "confidence": "high", "clarification": "Do you mean the doctor's reply time or your next consultation?"}
+        elif re.search(r"\b(?:how long|how soon|when will).*(?:doctor|reply|respond|response)\b", phrase):
+            decision = {"intent": "response_timeline", "confidence": "high"}
+        elif "doctor call" in phrase or "call me" in phrase:
+            decision = {"intent": "callback_question", "confidence": "high"}
+        elif re.search(r"\b(?:hello|hi|hey|thanks|thank you|goodbye)\b", phrase):
+            decision = {"intent": "smalltalk", "confidence": "high"}
+        else:
+            decision = {"intent": "out_of_scope", "confidence": "high"}
+        return json.dumps(decision), 1
+
+    question = str(request.get("question", "")).casefold()
+    patient_name = request.get("authenticated_patient_name", "the patient")
+    session = request.get("SESSION_CONTEXT", {})
+    guidance = session.get("safety_guidance", {})
+    records = request.get("APPROVED_PATIENT_RECORDS", [])
+    sources = request.get("OFFICIAL_REFERENCE", [])
+    kind = guidance.get("kind")
+    if session.get("verification_status") == "pending_verification":
+        answer = f"Yes, I can hear you clearly. Before discussing records, are you {patient_name}?"
+    elif re.search(r"\b(?:audible|inaudible|hear me|can you hear|are you there|mic working)\b", question):
+        answer = f"Yes, I can hear you clearly, {patient_name}. How can I help you today?"
+    elif kind == "new_or_worsening_symptom":
+        summary = guidance.get("previous_visit_summary")
+        comparison = f" Since your last visit for {summary}," if summary else ""
+        priority = guidance.get("priority")
+        ask = "Shall I raise this as a high-priority request?" if priority == "High" else "Would you like me to flag this for your care team?"
+        answer = f"I'm sorry you're dealing with that.{comparison} please see your doctor soon. {ask}"
+    elif kind == "care_team_request_status":
+        item = guidance.get("request") or {}
+        callback_status = (item.get("callback") or {}).get("status")
+        if guidance.get("just_confirmed"):
+            answer = "I've passed this to your doctor. Your request is with your care team."
+        elif guidance.get("pending_offer") and not item:
+            answer = "I haven't sent it to your doctor yet. I can't give an exact reply time. Shall I send it now?"
+        elif item.get("has_response") and callback_status in ("Pending", "Ringing"):
+            answer = "Your doctor has replied to your request, and we're calling you now."
+        elif item.get("has_response") and item.get("delivered"):
+            answer = "Your doctor replied to your request, and I shared it with you on this call."
+        elif guidance.get("intent") == "callback_question":
+            answer = "Yes, once your doctor replies, we'll call you back."
+        elif not item:
+            answer = "No question has been sent to your doctor yet. What would you like to ask your doctor?"
+        elif guidance.get("intent") == "confirmation":
+            answer = f"Your request is already with your care team ({str(item.get('status') or 'open').lower()}), so there is nothing more to send."
+        elif guidance.get("repeat_question"):
+            answer = "It's still awaiting doctor review. I don't have an exact time; we'll call when they reply."
+        else:
+            note = guidance.get("response_time_note")
+            answer = (
+                f"Your request is open. {note} I can't promise an exact time."
+                if note else
+                f"Your request is {str(item.get('status') or 'open').lower()}, awaiting doctor review. I can't give an exact time."
+            )
+    elif kind == "visit_request":
+        answer = (
+            "Your high-priority concern should be checked right away; please contact the front desk."
+            if guidance.get("urgent_request_active") else
+            "Please contact the front desk to arrange an appointment."
+        )
+    elif kind in ("followup_timing", "scheduled_followup"):
+        record = guidance.get("approved_record", {})
+        match = re.search(r"\b(after|in|within)\s+((?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:days?|weeks?|months?))", record.get("details", ""), re.IGNORECASE)
+        if match:
+            answer = f"Your doctor advised you to follow up {match.group(1)} {match.group(2)}."
+        elif kind == "scheduled_followup":
+            answer = f"Your follow-up is scheduled for {record.get('date')}."
+        else:
+            answer = "I don't see an approved follow-up time in your records."
+    elif kind == "prescription_list" and records:
+        descriptions = []
+        for item in records:
+            if item.get("type") != "Prescription":
+                continue
+            details = [str(item.get("medication") or "").strip()]
+            details.extend(
+                str(item.get(key)).strip()
+                for key in ("dosage", "frequency")
+                if item.get(key) and item.get(key) != "not recorded"
+            )
+            if item.get("duration") and item.get("duration") != "not recorded":
+                details.append(f"for {str(item['duration']).strip()}")
+            if item.get("instructions") and item.get("instructions") != "not recorded":
+                details.append(str(item["instructions"]).strip())
+            if all(item.get(key) == "not recorded" for key in ("dosage", "frequency", "duration")):
+                details.append("with no dosage, frequency or duration recorded")
+            descriptions.append(", ".join(detail for detail in details if detail))
+        answer = f"Your doctor prescribed {'; '.join(descriptions)}."
+    elif kind == "clinical_review_offer":
+        reason = str(guidance.get("reason", "")).casefold()
+        if "not found" in reason:
+            answer = "I don't see that in your records. Would you like me to ask your care team? [[ASK_CARE_TEAM]]"
+        elif "medication change" in reason:
+            answer = "I can't recommend changing your medication. Would you like me to ask your care team? [[ASK_CARE_TEAM]]"
+        else:
+            answer = "Your record doesn't cover that. Would you like me to ask your care team? [[ASK_CARE_TEAM]]"
+    elif records and records[0].get("type") == "Prescription":
+        item = next((record for record in records if record.get("medication", "").casefold() == "cetirizine"), records[0])
+        if "apply" in question:
+            answer = f"Yes, your prescription says to apply it {item.get('instructions')}."
+        else:
+            details = [item.get("medication"), item.get("dosage"), item.get("frequency")]
+            if item.get("duration"):
+                details.append(f"for {item['duration']}")
+            answer = f"Your doctor prescribed {', '.join(value for value in details if value)}."
+    elif sources:
+        answer = "In general, eczema is a skin condition."
+    elif re.search(r"\b(?:no thanks|not now)\b", question):
+        answer = "No problem, I haven't sent anything. What else can I help with?"
+    elif question.strip() in {"hello", "hi", "hey"}:
+        answer = f"Hello, {patient_name}, how can I help you today?"
+    else:
+        answer = "I can help with that. What would you like to know?"
+    return answer, 1
+
 
 SHORT_RESPONSE = "You may apply the lotion as instructed on your prescription. Please contact the hospital if irritation worsens."
 FAKE_WAV = Response(content=b"RIFF....WAVE", media_type="audio/wav")
@@ -89,10 +225,21 @@ class CallbackWorkflowTests(unittest.TestCase):
         self.tts.start()
         self.llm = patch("main.condense_doctor_response", return_value=None)
         self.llm.start()
+        self.voice_llm = patch("main.groq_keys.complete", side_effect=fake_patient_voice_completion)
+        self.voice_llm.start()
+        self.provider_configured = patch.object(
+            type(main.groq_keys),
+            "configured",
+            new_callable=PropertyMock,
+            return_value=True,
+        )
+        self.provider_configured.start()
 
     def tearDown(self):
         self.tts.stop()
         self.llm.stop()
+        self.voice_llm.stop()
+        self.provider_configured.stop()
 
     # ---- helpers ----
 
@@ -791,7 +938,8 @@ class CallbackWorkflowTests(unittest.TestCase):
         with SessionLocal() as session:
             session.get(Ticket, self.ticket_id).status = "Resolved"
             session.commit()
-        result = self.ask(token, None, "When will I get back from the doctor, how much time will it take?")
+        with patch.dict(os.environ, {"AIERA_LLM_INTENT": "on"}):
+            result = self.ask(token, None, "When will I get back from the doctor, how much time will it take?")
         self.assertEqual(result["intent"], "ambiguous")
         self.assertIn("next consultation", result["reply"])
         self.assertNotIn("5 days", result["reply"])
@@ -928,10 +1076,8 @@ class CallbackWorkflowTests(unittest.TestCase):
         self.add_clinical_record()
         token, _ = self.patient_voice_token()
         question = "Can I take paracetamol along with the lotion?"
-        # Every turn below must be answered from ticket state: no language-model call of any kind.
-        with patch.dict(os.environ, {"AIERA_LLM_INTENT": "on"}), patch(
-            "main.groq_keys.complete", side_effect=AssertionError("a ticket question must not call the model"),
-        ), patch("main.interpret_voice_intent", side_effect=AssertionError("intent must be decided without the model")):
+        # Ticket creation stays deterministic while natural answers use the contextual answer model.
+        with patch.dict(os.environ, {"AIERA_LLM_INTENT": "on"}):
             first = self.ask(token, None, question)
             conversation = first["conversation_id"]
             self.assertIsNotNone(first["escalation_offer"], "the doctor request is offered once")
@@ -1053,8 +1199,7 @@ class CallbackWorkflowTests(unittest.TestCase):
         conversation = offered["conversation_id"]
         self.assertEqual(self.tickets_for(conversation), [])
 
-        with patch("main.groq_keys.complete", side_effect=AssertionError("ticket follow-ups never call the model")):
-            answer = self.ask(token, conversation, "Yeah, sure. And how much time will it take for him to respond?")
+        answer = self.ask(token, conversation, "Yeah, sure. And how much time will it take for him to respond?")
         self.assertIsNotNone(answer["ticket"], "the agreement creates the request from the pending question")
         ticket_id = answer["ticket"]["id"]
         self.assertEqual(answer["ticket"]["status"], "Open")
@@ -1097,7 +1242,8 @@ class CallbackWorkflowTests(unittest.TestCase):
     def test_a_clarification_is_asked_once_and_the_answer_is_accepted(self):
         self.close_setup_ticket()
         token, _ = self.patient_voice_token()
-        first = self.ask(token, None, "When will I get back from the doctor, how much time will it take?")
+        with patch.dict(os.environ, {"AIERA_LLM_INTENT": "on"}):
+            first = self.ask(token, None, "When will I get back from the doctor, how much time will it take?")
         self.assertEqual(first["intent"], "ambiguous")
         self.assertIn("next consultation", first["reply"])
         conversation = first["conversation_id"]
@@ -1109,8 +1255,9 @@ class CallbackWorkflowTests(unittest.TestCase):
     def test_a_bare_yes_to_a_clarification_accepts_the_first_option_instead_of_asking_again(self):
         self.close_setup_ticket()
         token, _ = self.patient_voice_token()
-        first = self.ask(token, None, "When will I get back from the doctor, how much time will it take?")
-        answer = self.ask(token, first["conversation_id"], "Yeah.")
+        with patch.dict(os.environ, {"AIERA_LLM_INTENT": "on"}):
+            first = self.ask(token, None, "When will I get back from the doctor, how much time will it take?")
+            answer = self.ask(token, first["conversation_id"], "Yeah.")
         self.assertEqual(answer["intent"], "response_timeline")
         self.assertNotIn("Do you mean", answer["reply"])
 
@@ -1118,7 +1265,8 @@ class CallbackWorkflowTests(unittest.TestCase):
         self.close_setup_ticket()
         self.add_clinical_record()
         token, _ = self.patient_voice_token()
-        first = self.ask(token, None, "When will I get back from the doctor, how much time will it take?")
+        with patch.dict(os.environ, {"AIERA_LLM_INTENT": "on"}):
+            first = self.ask(token, None, "When will I get back from the doctor, how much time will it take?")
         answer = self.ask(token, first["conversation_id"], "I mean my next consultation.")
         self.assertEqual(answer["intent"], "followup_question")
         self.assertIn("5 days", answer["reply"])
@@ -1154,14 +1302,13 @@ class CallbackWorkflowTests(unittest.TestCase):
         self.assertEqual(self.tickets_for(conversation), [])
 
     def test_a_confirmation_after_a_medicine_was_discussed_is_still_deterministic(self):
-        """'it' in 'send it' must not pull in the earlier medicine and push the turn to the language model."""
+        """'it' in 'send it' reuses the saved offer while the answer remains LLM-generated."""
         self.add_clinical_record()
         token, _ = self.patient_voice_token()
         first = self.offer_question(token)
         conversation = first["conversation_id"]
         self.ask(token, conversation, "Yeah, sure. And how much time will it take for him to respond?")
-        with patch("main.groq_keys.complete", side_effect=AssertionError("a confirmation never calls the model")):
-            again = self.ask(token, conversation, "Yes, please send it.")
+        again = self.ask(token, conversation, "Yes, please send it.")
         self.assertEqual(again["intent"], "confirmation")
         self.assertIn("already with your care team", again["reply"])
 
@@ -1243,8 +1390,7 @@ class CallbackWorkflowTests(unittest.TestCase):
         self.close_setup_ticket()
         self.add_clinical_record()
         token, _ = self.patient_voice_token()
-        with patch("main.groq_keys.complete", side_effect=AssertionError("a new symptom is routed without the model")):
-            result = self.ask(token, None, "And I'm also bleeding in my right leg a little I want to do about that")
+        result = self.ask(token, None, "And I'm also bleeding in my right leg a little I want to do about that")
         self.assertEqual(result["intent"], "new_symptom")
         self.assertEqual(result["escalation_offer"]["priority"], "High")
         reply = result["reply"]
@@ -1477,9 +1623,6 @@ class CallbackWorkflowTests(unittest.TestCase):
         self.assertTrue(all("urgent" in " ".join(parts).casefold() for parts in critical))
         self.assertGreater(len({callback_service.consent_prompt("Arshath", f"CB-{i}") for i in range(30)}), 1)
         self.assertGreater(len({callback_service.closing_line(f"CB-{i}") for i in range(30)}), 1)
-        from patient_voice_graph import conversational_reply, ticket_ack
-        self.assertGreater(len({conversational_reply("thank you", seed) for seed in range(6)}), 1)
-        self.assertNotEqual(ticket_ack(True, 0), ticket_ack(False, 0))
 
     def test_a_high_priority_symptom_reply_is_spoken_urgently_and_a_routine_one_calmly(self):
         self.close_setup_ticket()
