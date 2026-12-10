@@ -3798,7 +3798,7 @@ def patient_voice_front_desk_reply(value: str, patient_name: str) -> Optional[st
     name_words = set(re.findall(r"[a-z0-9]+", patient_name.casefold()))
     front_desk_words = {
         "a", "am", "are", "audible", "can", "check", "checking", "clearly", "clear", "could", "do", "does",
-        "fine", "good", "hear", "hello", "hey", "hi", "how", "i", "if", "im", "is", "it", "may", "me",
+        "fine", "good", "hear", "hello", "hey", "hi", "how", "i", "if", "im", "inaudible", "is", "it", "may", "me",
         "mic", "microphone", "morning", "afternoon", "evening", "now", "oh", "okay", "ok", "on", "my",
         "please", "right", "still", "sound", "sounds", "test", "testing", "the", "there", "to", "working",
         "whether", "you", "yes", "yeah", "yep", "here", "help", "today", "thanks", "thank", "just", "ask",
@@ -3811,7 +3811,7 @@ def patient_voice_front_desk_reply(value: str, patient_name: str) -> Optional[st
 
     has_greeting = any(word in {"hello", "hi", "hey", "good"} for word in words) and len(words) <= 6
     has_presence_check = (
-        "audible" in word_set
+        bool({"audible", "inaudible"} & word_set)
         or ("hear" in word_set and ("me" in word_set or "you" in word_set))
         or ("there" in word_set and ("are" in word_set or "hello" in word_set))
         or (

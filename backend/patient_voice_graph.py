@@ -245,7 +245,7 @@ _CLOSING = re.compile(r"\b(?:bye|goodbye|good bye|have a (?:good|nice) day)\b")
 _THANKS = re.compile(r"\b(?:thanks|thank you|thankyou|appreciate it)\b")
 _GREETING = re.compile(r"\b(?:hello|hi|hey|good (?:morning|afternoon|evening))\b")
 _PRESENCE = re.compile(
-    r"\b(?:audible|hear me|(?:can|could) you hear(?: me)?|do you hear me|are you there|is anyone there|"
+    r"\b(?:(?:in)?audible|hear me|(?:can|could) you hear(?: me)?|do you hear me|are you there|is anyone there|"
     r"sound(?:s)? (?:okay|ok|good|fine|clear)|(?:(?:the|my) )?(?:mic|microphone)(?: is)? "
     r"(?:working|okay|ok|good|fine|on))\b"
 )
@@ -257,7 +257,7 @@ _SMALLTALK = {
     "done": ["Alright. Take care, and call again if you need anything.", "Okay, take care. We're here if you need us.", "Alright then, take care."],
     "ack": ["Alright. Is there anything else I can help with?", "Okay. Let me know if there's anything else.", "Sure. What else can I do for you?"],
     "thanks": ["You're welcome. Is there anything else I can help with?", "Happy to help. Anything else?", "Of course. Let me know if you need anything else."],
-    "greeting": ["Hello. How can I help you today?", "Hi there. What can I help you with?", "Hello, how can I help?"],
+    "greeting": ["Hello, how can I help you today?", "Hi there, what can I help you with?", "Hello, what can I help you with?"],
 }
 
 
@@ -284,6 +284,8 @@ def conversational_reply(question: str, seed: int = 0, patient_name: str = "") -
     if _THANKS.search(lower) and len(lower.split()) <= 6:
         return vary(_SMALLTALK["thanks"], seed)
     if _GREETING.search(lower) and len(lower.split()) <= 5:
+        if patient_name.strip():
+            return f"Hello, {patient_name.strip()}, how can I help you today?"
         return vary(_SMALLTALK["greeting"], seed)
     return None
 

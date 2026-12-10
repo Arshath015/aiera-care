@@ -65,7 +65,7 @@ test('long replies are spoken in short chunks so speech starts sooner', () => {
 
 test('short replies and the greeting stay a single chunk', () => {
   assert.deepEqual(splitForSpeech('Welcome, Arun. How can I help?'), ['Welcome, Arun. How can I help?'])
-  assert.deepEqual(splitForSpeech('Hello. How can I help you today?'), ['Hello. How can I help you today?'])
+  assert.deepEqual(splitForSpeech('Hello, how can I help you today?'), ['Hello, how can I help you today?'])
   assert.deepEqual(splitForSpeech('Your doctor advised you to follow up after 5 days.'), ['Your doctor advised you to follow up after 5 days.'])
 })
 

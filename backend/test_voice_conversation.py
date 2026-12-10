@@ -42,6 +42,20 @@ class ConversationalRepliesTest(unittest.TestCase):
         self.assertEqual(conversational_reply(question, patient_name="Asha"), expected)
         self.assertEqual(_run(question)["reply"], expected)
 
+    def test_whisper_audio_check_slip_and_inaudible_use_warm_confirmation(self):
+        expected = "Yes, I can hear you clearly, Asha. How can I help you today?"
+        for question in ("Oh hello, my audible clearly", "inaudible"):
+            with self.subTest(question=question):
+                self.assertEqual(conversational_reply(question, patient_name="Asha"), expected)
+                self.assertEqual(_run(question)["reply"], expected)
+
+    def test_greeting_reply_never_uses_a_standalone_hello_sentence(self):
+        self.assertEqual(
+            conversational_reply("hello", patient_name="Asha"),
+            "Hello, Asha, how can I help you today?",
+        )
+        self.assertEqual(conversational_reply("hello"), "Hello, how can I help you today?")
+
     def test_real_questions_are_not_treated_as_smalltalk(self):
         for question in (
             "when should I see you again",
@@ -199,6 +213,14 @@ class ResponseStyleTest(unittest.TestCase):
         )
         self.assertEqual(
             main.patient_voice_front_desk_reply("Oh hello am I audible clearly?", "Asha Farwyz"),
+            "Yes, I can hear you clearly, Asha Farwyz. How can I help you today?",
+        )
+        self.assertEqual(
+            main.patient_voice_front_desk_reply("Oh hello, my audible clearly", "Asha Farwyz"),
+            "Yes, I can hear you clearly, Asha Farwyz. How can I help you today?",
+        )
+        self.assertEqual(
+            main.patient_voice_front_desk_reply("inaudible", "Asha Farwyz"),
             "Yes, I can hear you clearly, Asha Farwyz. How can I help you today?",
         )
         self.assertEqual(
