@@ -39,7 +39,7 @@ from sqlalchemy import (
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import DeclarativeBase, Session, relationship, sessionmaker
 from groq_provider import GroqCancellationToken, GroqRequestCancelled, GroqUnavailable, groq_keys
-from demo_database_import import merge_sqlite_database
+from demo_database_import import database_row_counts, merge_sqlite_database
 from medical_knowledge import medical_knowledge
 from patient_voice_graph import ASK_CARE_TEAM_MARKER, is_followup_question, run_patient_voice_graph, split_confirmation
 from patient_voice_graph import ticket_ack as ticket_ack_line
@@ -1623,6 +1623,15 @@ async def import_demo_database(
             raise HTTPException(500, "Demo data import failed; production records were not overwritten") from error
 
     return {"imported_rows": imported_rows}
+
+
+@app.get("/api/admin/demo-database-counts")
+def get_demo_database_counts(user=Depends(current_user)):
+    if user["role"] not in ("doctor", "admin"):
+        raise HTTPException(403, "Demo database counts require doctor or administrator access")
+    if engine.dialect.name != "postgresql":
+        raise HTTPException(409, "Demo database counts are only available for PostgreSQL")
+    return {"table_counts": database_row_counts(engine, Base.metadata)}
 
 
 def seed():

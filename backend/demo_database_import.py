@@ -1,4 +1,4 @@
-from sqlalchemy import Integer, MetaData, create_engine, select, text
+from sqlalchemy import Integer, MetaData, create_engine, func, select, text
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import Engine
@@ -58,3 +58,11 @@ def merge_sqlite_database(source_path: str, target_engine: Engine, target_metada
         source_engine.dispose()
 
     return imported_rows
+
+
+def database_row_counts(target_engine: Engine, target_metadata: MetaData) -> dict[str, int]:
+    with target_engine.connect() as connection:
+        return {
+            table.name: connection.scalar(select(func.count()).select_from(table))
+            for table in target_metadata.sorted_tables
+        }

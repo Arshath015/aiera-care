@@ -4,7 +4,7 @@ from pathlib import Path
 
 from sqlalchemy import Column, ForeignKey, Integer, MetaData, String, Table, create_engine, insert, select
 
-from demo_database_import import merge_sqlite_database
+from demo_database_import import database_row_counts, merge_sqlite_database
 
 
 class DemoDatabaseImportTests(unittest.TestCase):
@@ -55,8 +55,10 @@ class DemoDatabaseImportTests(unittest.TestCase):
 
             with target_engine.connect() as target:
                 patients = target.execute(select(target_patients)).mappings().all()
+            counts = database_row_counts(target_engine, target_metadata)
             self.assertEqual(imported["users"], 0)
             self.assertEqual(imported["patients"], 1)
+            self.assertEqual(counts, {"users": 1, "patients": 1})
             self.assertEqual([patient["id"] for patient in patients], ["DEMO-1"])
             source_engine.dispose()
             target_engine.dispose()
