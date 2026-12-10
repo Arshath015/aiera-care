@@ -2882,7 +2882,13 @@ def tickets(
         rows = rows.filter(Ticket.status == status)
     if q:
         rows = rows.filter(Ticket.id.ilike(f"%{q}%") | Ticket.patient_id.ilike(f"%{q}%"))
-    return [ticket_payload(r, s) for r in rows.all()]
+    payloads = [ticket_payload(row, s) for row in rows.all()]
+    logger.info(
+        "hospital_tickets_list returned_count=%d tickets=%s",
+        len(payloads),
+        json.dumps([{"id": row["id"], "source": row["source"]} for row in payloads], ensure_ascii=True),
+    )
+    return payloads
 
 
 @app.get("/api/tickets/{ticket_id}")
