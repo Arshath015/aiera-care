@@ -4725,9 +4725,31 @@ apply_demo_caller_numbers()
 
 
 @app.get("/api/patient/call/demo-numbers")
-def demo_caller_numbers():
-    """The simulated caller IDs the demo call screen can dial from (fictitious numbers only)."""
-    return caller_numbers.public_demo_numbers()
+def demo_caller_numbers(s: Session = Depends(db)):
+    """Return active patient caller IDs and fictitious unregistered demo numbers."""
+    patients = s.query(Patient).filter(
+        Patient.archived_at.is_(None),
+        Patient.deleted_at.is_(None),
+        Patient.status.notin_(["Discharged", "Inactive", "Closed"]),
+        Patient.phone.is_not(None),
+        Patient.phone != "",
+    ).order_by(Patient.id).all()
+    registered = [
+        {
+            "id": patient.id,
+            "name": patient.name,
+            "phone": patient.phone,
+            "op_id": patient.op_id,
+            "number": patient.phone,
+            "label": f"{patient.name} (ID {patient.id})",
+        }
+        for patient in patients
+    ]
+    unregistered = [
+        item for item in caller_numbers.public_demo_numbers()
+        if item["label"].startswith("Unregistered number")
+    ]
+    return registered + unregistered
 
 
 @app.post("/api/patient/call/caller")

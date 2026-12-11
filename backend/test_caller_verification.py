@@ -221,22 +221,37 @@ class RegisteredCallerVerificationTests(unittest.TestCase):
 
     def test_number_formats_are_normalized(self):
         for spelling in (self.registered_number, self.registered_number.replace(" ", ""),
-                         self.registered_number.replace("+91 ", "0"), self.registered_number.replace("+", "")):
+                         self.registered_number.replace("+91 ", "0"), self.registered_number.replace("+", ""),
+                         self.registered_number[4:]):
             with self.subTest(spelling=spelling):
                 self.assertTrue(self.caller(spelling)["registered"])
         for bad in ("", "123", "not a number"):
             with self.subTest(bad=bad):
                 self.assertFalse(self.caller(bad)["registered"])
 
-    def test_three_clearly_labelled_demo_numbers_are_configured(self):
+    def test_caller_directory_lists_active_patients_and_unregistered_demo_numbers(self):
+        with SessionLocal() as session:
+            make_patient(session, "DIR-1002", "OP-DIR-1002", "Farwyz", "9976814652")
+            make_patient(session, "DIR-INACTIVE", "OP-DIR-INACTIVE", "Inactive Patient", "9976814653")
+            session.query(Patient).filter_by(id="DIR-INACTIVE").update({"status": "Inactive"})
+            make_patient(session, "DIR-ARCHIVED", "OP-DIR-ARCHIVED", "Archived Patient", "9976814654")
+            session.query(Patient).filter_by(id="DIR-ARCHIVED").update({"archived_at": "2026-01-01"})
+            make_patient(session, "DIR-DELETED", "OP-DIR-DELETED", "Deleted Patient", "9976814655")
+            session.query(Patient).filter_by(id="DIR-DELETED").update({"deleted_at": "2026-01-01"})
+            session.commit()
+
         numbers = self.client.get("/api/patient/call/demo-numbers").json()
-        self.assertEqual(len(numbers), 3)
-        self.assertEqual(len({item["number"] for item in numbers}), 3)
-        self.assertTrue(all("(demo)" in item["label"] for item in numbers))
-        registered, *unregistered = numbers
-        expected = os.getenv("AIERA_DEMO_CALLER_NUMBER") or "+91 90000 00011"
-        self.assertEqual(registered["number"], expected)
-        self.assertTrue(all(item["number"].startswith("+91 90000 000") for item in unregistered))
+        farwyz = next(item for item in numbers if item.get("id") == "DIR-1002")
+        self.assertEqual(
+            {key: farwyz[key] for key in ("id", "name", "phone", "op_id")},
+            {"id": "DIR-1002", "name": "Farwyz", "phone": "9976814652", "op_id": "OP-DIR-1002"},
+        )
+        self.assertEqual(farwyz["label"], "Farwyz (ID DIR-1002)")
+        self.assertFalse(any(item.get("id") in {"DIR-INACTIVE", "DIR-ARCHIVED", "DIR-DELETED"} for item in numbers))
+        unregistered = [item for item in numbers if "Unregistered number" in item["label"]]
+        self.assertEqual(len(unregistered), 2)
+        self.assertTrue(all("(demo)" in item["label"] for item in unregistered))
+        self.assertEqual(len({item["number"] for item in unregistered}), 2)
 
     def test_the_demo_registered_number_is_stored_on_the_configured_mock_patient(self):
         with SessionLocal() as session:

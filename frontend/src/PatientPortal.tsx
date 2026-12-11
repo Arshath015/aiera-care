@@ -90,7 +90,7 @@ const dtmfFrequencies: Record<string, [number, number]> = {
 const NOT_REGISTERED_MESSAGE = "Sorry, we couldn't find this phone number in our hospital records. Please contact the hospital or visit the hospital to register or update your mobile number."
 const ID_RETRY_MESSAGE = "Sorry, I couldn't verify that Patient ID. Please check it and try again."
 const LOCKED_MESSAGE = "Sorry, I couldn't verify your details. For your security, this call will now end. Please contact the hospital for help."
-type DemoNumber = { number: string; label: string }
+type DemoNumber = { number: string; label: string; id?: string; name?: string; phone?: string; op_id?: string }
 type CallerCheck = { registered: boolean; caller_token: string }
 const MAX_RECORDING_MS = 25000
 const NO_SPEECH_TIMEOUT_MS = 9000
@@ -1504,20 +1504,46 @@ export default function PatientPortal({ callback }: { callback?: CallbackSession
     }
   }, [callback?.id])
 
-  // Demo only: the browser cannot know a real caller ID, so the call screen simulates one from the
-  // configured dummy numbers (or ?caller=<number> in the address).
+  // The browser simulates caller ID from active patient records and the configured dummy numbers.
   useEffect(() => {
     let active = true
-    fetch(`${API}/patient/call/demo-numbers`)
-      .then(response => response.ok ? response.json() : [])
-      .then((numbers: DemoNumber[]) => {
+    let initialized = false
+    let controller: AbortController | null = null
+    const requested = new URLSearchParams(window.location.search).get('caller')
+    const refresh = async () => {
+      controller?.abort()
+      controller = new AbortController()
+      try {
+        const response = await fetch(`${API}/patient/call/demo-numbers`, { signal: controller.signal })
+        if (!response.ok) throw new Error(`Caller directory request failed (${response.status})`)
+        const numbers = await response.json() as DemoNumber[]
         if (!active || !Array.isArray(numbers) || !numbers.length) return
         setDemoNumbers(numbers)
-        const requested = new URLSearchParams(window.location.search).get('caller')
-        setCallerNumber(requested || numbers[0].number)
-      })
-      .catch(() => { if (active) setCallerNumber(new URLSearchParams(window.location.search).get('caller') || '') })
-    return () => { active = false }
+        setCallerNumber(current => {
+          const selected = initialized ? current : requested || current
+          initialized = true
+          if (selected && (numbers.some(item => item.number === selected) || selected === requested)) return selected
+          return numbers[0].number
+        })
+      } catch (reason) {
+        if (!active || (reason instanceof DOMException && reason.name === 'AbortError')) return
+        console.warn('Failed to refresh the demo caller directory:', reason)
+        if (!initialized && requested) setCallerNumber(requested)
+        initialized = true
+      }
+    }
+    const onVisibilityChange = () => {
+      if (!document.hidden) void refresh()
+    }
+    void refresh()
+    window.addEventListener('focus', refresh)
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => {
+      active = false
+      controller?.abort()
+      window.removeEventListener('focus', refresh)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
   }, [])
 
   useEffect(() => {
