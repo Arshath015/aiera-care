@@ -67,6 +67,7 @@ _COMBINATION = re.compile(
     re.IGNORECASE,
 )
 ASK_CARE_TEAM_MARKER = "[[ASK_CARE_TEAM]]"
+_INTERNAL_CONTROL_TAG = re.compile(r"\[\[?[A-Z_]+\]?\]?")
 VOICE_RESPONSE_STYLE = (
     "Use a warm, human front-desk tone with a brief empathetic opening when appropriate. Summarize records in plain language; "
     "never read chart text or jargon verbatim. Keep replies to two or three short spoken sentences and 45 words maximum, "
@@ -95,6 +96,10 @@ _FOLLOWUP_DURATION = re.compile(
     r"\s+(?:days?|weeks?|months?))\b[^.!?]{0,80}?\b(?:follow[\s-]?up|review|revisit|return|come back|come again|contact|see|visit)\b)",
     re.IGNORECASE,
 )
+
+
+def sanitize_control_tags(text: str) -> str:
+    return _INTERNAL_CONTROL_TAG.sub("", text)
 
 
 def _contains_term(text: str, terms: tuple[str, ...]) -> bool:
@@ -767,6 +772,7 @@ def _generate_answer(state: PatientVoiceState):
             "department": "OP Clinical Team",
             "consultation_id": state.get("consultation_id"),
         }
+    result["reply"] = sanitize_control_tags(result["reply"]).strip()
     return result
 
 

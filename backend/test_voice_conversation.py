@@ -147,6 +147,19 @@ class ResponseStyleTest(unittest.TestCase):
         self.assertEqual(result["reply"], "It only says local application.")
         self.assertEqual(result["escalation_offer"]["consultation_id"], 7)
 
+    def test_control_tag_variants_are_removed_without_losing_care_team_detection(self):
+        records = [{"type": "Prescription", "medication": "calamine lotion", "instructions": "for local application"}]
+        for marker in ("[[ASK_CARE_TEAM]]", "[ASK_CARE_TEAM]", "[[ASK_CARE_TEAM", "[ASK_CARE_TEAM]]"):
+            with self.subTest(marker=marker):
+                result = run_patient_voice_graph(
+                    "Can I use my lotion overnight?",
+                    patient_name="Asha", consultation_id=7, language="English",
+                    retrieve_records=lambda _q, _n: records, retrieve_knowledge=lambda _q, _r: [],
+                    generate_answer=lambda *_a: (f"The record does not cover overnight use. {marker}", "Groq"),
+                )
+                self.assertEqual(result["reply"], "The record does not cover overnight use.")
+                self.assertEqual(result.get("escalation_offer") is not None, marker == "[[ASK_CARE_TEAM]]")
+
     def test_an_answer_without_the_marker_makes_no_offer(self):
         records = [{"type": "Prescription", "medication": "calamine lotion", "instructions": "for local application"}]
         result = run_patient_voice_graph(
@@ -189,6 +202,17 @@ class ResponseStyleTest(unittest.TestCase):
             feed(piece)
         feed("")
         self.assertIn("[brackets]", "".join(shown))
+
+    def test_streamed_control_tags_and_unclosed_tag_prefixes_are_removed(self):
+        from main import hide_care_team_marker
+        shown = []
+        feed = hide_care_team_marker(shown.append)
+        for piece in ("Answer with [[INTERNAL_", "CONTROL]] and [MALFORMED_TAG"):
+            feed(piece)
+        feed("")
+        self.assertNotIn("[[", "".join(shown))
+        self.assertNotIn("INTERNAL_CONTROL", "".join(shown))
+        self.assertNotIn("MALFORMED_TAG", "".join(shown))
 
     def test_answer_prompt_carries_voice_identity_brevity_and_safety_rules(self):
         import inspect

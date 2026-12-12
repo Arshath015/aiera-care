@@ -46,6 +46,7 @@ from patient_voice_graph import (
     VOICE_RESPONSE_STYLE,
     is_followup_question,
     run_patient_voice_graph,
+    sanitize_control_tags,
     split_confirmation,
 )
 from patient_voice_graph import LEADING_FILLERS
@@ -3620,11 +3621,11 @@ def retrieve_patient_medical_knowledge(question: str, records: list[dict], patie
 
 
 def hide_care_team_marker(callback: Optional[Callable[[str], None]]):
-    """The model ends an answer with a control marker when the care team should be offered. Never let the marker (or a
-    partial one) reach the patient's screen while the answer streams."""
+    """Keep control tags and partial tag prefixes out of streamed patient-facing text."""
     if callback is None:
         return None
     held = ""
+    partial_control_tag = re.compile(r"\[\[?[A-Z_]*\Z")
 
     def feed(delta: str):
         nonlocal held
@@ -3634,13 +3635,14 @@ def hide_care_team_marker(callback: Optional[Callable[[str], None]]):
             return
         text = held + delta
         held = ""
-        start = text.find("[")
+        start = text.rfind("[")
         if start >= 0:
+            if start > 0 and text[start - 1] == "[":
+                start -= 1
             tail = text[start:]
-            if tail.startswith(ASK_CARE_TEAM_MARKER):
-                text = text[:start] + tail[len(ASK_CARE_TEAM_MARKER):]
-            elif ASK_CARE_TEAM_MARKER.startswith(tail):
+            if not tail.endswith("]") and partial_control_tag.fullmatch(tail):
                 held, text = tail, text[:start]
+        text = sanitize_control_tags(text)
         if text:
             callback(text)
 
@@ -3924,6 +3926,7 @@ def process_voice_request(
                 state["last_intent"] = intent
             save_conversation_state(conv, state)
         conv.agent = "Patient Support"
+        reply = sanitize_control_tags(reply).strip()
         s.add(Message(
             conversation_id=conv_id,
             speaker="AIERA",
@@ -4282,7 +4285,7 @@ def process_voice_request(
             )
         if graph_result.get("provider") == "Groq":
             log("Patient Support", "Groq response generation", "One concise grounded response generated", 0)
-        reply = graph_result["reply"]
+        reply = sanitize_control_tags(graph_result["reply"]).strip()
         if emergency_alerted:
             reply = f"{reply} I have also alerted your doctor's team."
         if cancellation_token and cancellation_token.cancelled:
@@ -4575,6 +4578,7 @@ def process_voice_request(
                     reply = f"Your {first['type'].lower()} says: {details}"
                     log("Patient Support", "Grounded fallback response", "Groq unavailable; returned source-attributed record text", 0)
 
+    reply = sanitize_control_tags(reply).strip()
     s.add(Message(conversation_id=conv_id, speaker="AIERA", text=reply, timestamp=datetime.now().strftime("%H:%M:%S")))
     s.commit()
     s.add(AuditLog(actor=user["name"], action="Processed simulated voice request", patient_id=patient.id, timestamp=datetime.now().isoformat()))
@@ -5043,7 +5047,7 @@ def patient_voice_tts(
             )
             engine_create_started = perf_counter()
             samples, sample_rate = engine.create(
-                body.text.strip(),
+                sanitize_control_tags(body.text).strip(),
                 voice=body.voice,
                 speed=VOICE_SPEED[body.style],
                 lang="en-us",

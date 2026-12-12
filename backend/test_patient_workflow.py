@@ -569,13 +569,14 @@ class PatientWorkflowTests(unittest.TestCase):
                     "Origin": "http://127.0.0.1:4173",
                 },
                 json={
-                    "text": "Can I apply the lotion overnight?",
+                    "text": "Can I apply the lotion overnight? [[VOICE_INTERNAL]]",
                     "voice": "af_sarah",
                     "client_turn_id": "test-greeting-trace",
                     "purpose": "greeting",
                 },
             )
         self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(engine.assertion_text, "Can I apply the lotion overnight?")
         self.assertEqual(response.headers["content-type"], "audio/wav")
         self.assertEqual(response.headers["x-voice-trace-id"], "test-greeting-trace")
         self.assertIn("kokoro_create;dur=", response.headers["server-timing"])
