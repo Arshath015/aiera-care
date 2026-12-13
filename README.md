@@ -2,7 +2,7 @@
 
 ### The Visit Ends. Care Calls Back.
 
-**Scaler x Wispr Hackathon Finale — “India Runs on Voice”**
+**Production Prototype — “”**
 
 Aiera Care closes the gap after an outpatient visit with a voice-first, post-visit care-coordination loop. It answers patient questions from doctor-approved consultation records, uses trusted NIH and FDA DailyMed references where appropriate, and routes questions that need a clinician to the care team.
 
